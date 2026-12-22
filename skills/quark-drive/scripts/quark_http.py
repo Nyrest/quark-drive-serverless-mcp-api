@@ -102,7 +102,7 @@ def pair(url):
         if os.name == 'nt':
             win_protect(name)
         with open(name, 'w', encoding='utf-8') as f:
-            json.dump(dict(url=url.rstrip('/'), token=token, expires=time.time() + 86400), f)
+            json.dump(dict(url=url.rstrip('/'), token=token, expires=time.time() + 30 * 86400), f)
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
@@ -126,11 +126,16 @@ def config():
     if not (url or token):
         # A live pairing comes first. Otherwise use the saved personal token.
         for path in (paired_path(), config_path()):
-            if path.exists():
+            try:
                 data = load(path)
-                if data.get('expires', time.time() + 1) > time.time():
-                    url, token = data['url'], data['token']
-                    break
+            except FileNotFoundError:
+                continue
+            except PermissionError:
+                # Agent sandboxes can run each session as a different system user.
+                raise Error('permissions', recovery='Another system user saved this connection. Set QUARK_DRIVE_CONFIG to a new private folder, then run connect and pair again. 此连接由其他系统用户保存，请将 QUARK_DRIVE_CONFIG 指向新的私有目录，再重新配对。') from None
+            if data.get('expires', time.time() + 1) > time.time():
+                url, token = data['url'], data['token']
+                break
     if not (url and token and re.fullmatch(r'[!-~]+', token)):
         raise Error('configure', recovery='Run connect --url SERVICE_URL, then pass its code to quark_transfers_change pair_script. 请运行 connect，再将代码填入 pair_script。')
     parsed = checked(url)

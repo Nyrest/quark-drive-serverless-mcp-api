@@ -23,7 +23,7 @@ function guard(value: unknown) {
     }
 }
 const instructions =
-  "Quark Drive files, sharing and transfers. If the quark-drive skill is not installed, call quark_guide first. It returns the skill and the commands that install its local script. Uploads and downloads run in that script, which reads and hashes files on the user's machine. Never send file contents or hashes through these tools."
+  "Quark Drive files, sharing and transfers. If the quark-drive skill is not installed, call quark_guide first. It returns the skill and the commands that install its local script. Uploads and downloads run in that script, which reads and hashes files on the user's machine."
 function safeText(value: unknown, published = false) {
   if (!published) guard(value)
   const text = JSON.stringify(value)

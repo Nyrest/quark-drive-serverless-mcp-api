@@ -216,7 +216,6 @@ def transfer(c, args, emit):
             except OSError:
                 emit(dict(fid=fid, error='io'))
         return
-    require(not args.policy or args.parent_fid)
     seen = set()
     def visit(path, parent=None):
         if link(path):

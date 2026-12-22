@@ -1,7 +1,7 @@
 import { AppError } from '../../shared/errors'
 import type { Principal } from '../registry/principal'
 
-const lifetime = 86400000
+const lifetime = 30 * 86400000
 // The secret stays with the local script. Only its SHA-256 passes through the app.
 export async function pairScript(db: D1Database, p: Principal, code: string, now: number) {
   if (p.kind === 'session' || p.script) throw new AppError('forbidden')

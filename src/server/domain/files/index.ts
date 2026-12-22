@@ -1,4 +1,4 @@
-﻿import { z } from 'zod'
+import { z } from 'zod'
 import { AppError, asAppError } from '../../../shared/errors'
 import { filesApi } from '../../quark/files'
 import { defineOperation } from '../../registry/operation'
@@ -181,7 +181,7 @@ export const operations = [
     commit: 'accepted',
     summary: 'Move files',
     description:
-      'Move up to 100 items to an explicit folder. Show the user the items and destination and get their approval first. Check the job for accepted moves. Verify unknown outcomes before retrying.',
+      'Move up to 100 items to an explicit folder. Check the job for accepted moves. Verify unknown outcomes before retrying.',
     zh: {
       summary: '移动文件',
       description:

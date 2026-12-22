@@ -99,8 +99,6 @@ export async function createUpload(ctx: OpContext, input: z.output<typeof create
       throw new AppError('conflict')
     parentFid = parent.r.fid
   }
-  if (!parentFid && policy)
-    throw new AppError('invalid_input', 'Choose a folder before checking for name conflicts.')
   const target = parentFid
     ? await freeName(ctx, accountKey, parentFid, name, policy ?? 'ask', directory)
     : name
