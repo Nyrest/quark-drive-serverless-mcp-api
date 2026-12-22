@@ -3,6 +3,7 @@ import { AppError, type Notice } from '../../../shared/errors'
 import { seal, unseal } from '../../crypto'
 import type { OpContext } from '../../registry/operation'
 import { owner } from '../../registry/principal'
+import { serviceOrigin } from '../guide'
 
 export const bytes = z.number().int().nonnegative()
 export const fid = z
@@ -148,12 +149,17 @@ export async function list(ctx: Access, input: z.output<typeof filters>) {
     nextCursor: rows.results.length > limit && last ? `${last.createdAt}:${last.id}` : undefined,
   }
 }
-function receipt(r: Transfer) {
+async function receipt(ctx: OpContext, r: Transfer) {
   const file = r.direction === 'upload' && !r.directory ? ' --file PATH' : ''
+  const origin = await serviceOrigin(ctx)
+  // Apps cache tool lists, so tell agents that cannot see quark_guide where the script is.
+  const help = origin
+    ? ` # Script missing? Call quark_guide, or unzip ${origin}/skill/quark-drive.zip and read SKILL.md`
+    : ''
   return {
     jobId: r.id,
     record: r,
-    command: `python scripts/quark_drive.py resume ${r.id}${file}`,
+    command: `python scripts/quark_drive.py resume ${r.id}${file}${help}`,
   }
 }
 export async function replacement(ctx: OpContext, replaces: string) {
@@ -161,7 +167,7 @@ export async function replacement(ctx: OpContext, replaces: string) {
     .prepare(selection + " WHERE principal=? AND json_extract(details,'$.replaces')=?")
     .bind(owner(ctx.principal), replaces)
     .first<Row>()
-  return row ? receipt(project(row)) : undefined
+  return row ? receipt(ctx, project(row)) : undefined
 }
 export async function insert(ctx: OpContext, r: Transfer, s: Secret) {
   const principal = owner(ctx.principal)
@@ -195,7 +201,7 @@ export async function insert(ctx: OpContext, r: Transfer, s: Secret) {
     if (!winner) throw new AppError('conflict')
     return winner
   }
-  return receipt(r)
+  return receipt(ctx, r)
 }
 export async function secretFor(ctx: OpContext, id: string) {
   const row = await load(ctx, id, true)

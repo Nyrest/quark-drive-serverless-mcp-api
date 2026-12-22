@@ -1,7 +1,14 @@
 import { z } from 'zod'
 import { AppError } from '../../../shared/errors'
 import { published } from '../../mcp/skills-data'
-import { defineOperation, type OperationDef } from '../../registry/operation'
+import { defineOperation, type OpContext, type OperationDef } from '../../registry/operation'
+
+export async function serviceOrigin({ db, env }: OpContext) {
+  const saved = await db
+    .prepare('SELECT origin FROM installation WHERE id=1')
+    .first<string>('origin')
+  return saved ?? env.TRUSTED_ORIGIN
+}
 
 // Reaches agents whose apps do not support the Skills extension.
 function setup(origin: string, sha256: string) {
@@ -55,10 +62,7 @@ export const operations: OperationDef[] = [
       if (!Object.hasOwn(files, name)) throw new AppError('not_found')
       const text = files[name]
       if (path) return { data: { path: name, text } }
-      const origin =
-        (await ctx.db
-          .prepare('SELECT origin FROM installation WHERE id=1')
-          .first<string>('origin')) ?? ctx.env.TRUSTED_ORIGIN
+      const origin = await serviceOrigin(ctx)
       return {
         data: {
           path: name,
