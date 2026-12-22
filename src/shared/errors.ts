@@ -127,5 +127,13 @@ export class AppError extends Error {
   }
 }
 export function asAppError(value: unknown) {
-  return value instanceof AppError ? value : new AppError('internal')
+  if (value instanceof AppError) return value
+  // Names and field paths only. Messages can contain account data.
+  const { name, issues } = (value ?? {}) as { name?: string; issues?: unknown }
+  console.error(
+    'Unexpected error',
+    name,
+    Array.isArray(issues) ? issues.slice(0, 5).map((i) => [i?.code, i?.path?.join('.')]) : '',
+  )
+  return new AppError('internal')
 }

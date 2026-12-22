@@ -1,5 +1,9 @@
-﻿import { AppError } from '../../src/shared/errors'
+import { AppError } from '../../src/shared/errors'
 import { env } from 'cloudflare:workers'
+import { z } from 'zod'
+import { operations } from '../../src/server/registry'
+import { wireOutput } from '../../src/server/registry/operation'
+import { secretKey } from '../../src/server/mcp/tools'
 import { applyD1Migrations } from 'cloudflare:test'
 import { beforeAll, expect, test } from 'vitest'
 import { fixture, ok } from './share-fixture'
@@ -362,4 +366,18 @@ test('incremental save distinguishes submission rejection from task failure', as
       notice: { text: rejected ? '' : 'final' },
     })
   }
+})
+test('MCP can return every documented output field', () => {
+  const found: string[] = []
+  function visit(id: string, node: unknown) {
+    if (!node || typeof node !== 'object') return
+    const { properties } = node as { properties?: Record<string, unknown> }
+    if (properties && typeof properties === 'object')
+      for (const key of Object.keys(properties)) if (secretKey(key)) found.push(`${id}.${key}`)
+    for (const child of Object.values(node)) visit(id, child)
+  }
+  for (const op of operations)
+    if ('tool' in op.mcp && !op.publicOutput)
+      visit(op.id, z.toJSONSchema(wireOutput(op), { unrepresentable: 'any' }))
+  expect(found).toEqual([])
 })

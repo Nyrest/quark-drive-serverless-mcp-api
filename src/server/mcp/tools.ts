@@ -11,7 +11,15 @@ import { wireInput, wireOutput } from '../registry/operation'
 import { allows } from '../registry/principal'
 import { bundled } from '../quark/bundled.server'
 import { skillsExtension } from './skills'
-function guard(value: unknown) {
+// These documented objects describe a share. Their fields are listed in its output schema.
+const publicKeys = new Set(['token_info'])
+export const secretKey = (key: string) =>
+  /token|cookie|authorization|sign_?key|signed_?url/i.test(key) && !publicKeys.has(key)
+function blocked(path: string) {
+  console.error('Blocked output', path)
+  return new AppError('internal')
+}
+function guard(value: unknown, path = '') {
   if (Array.isArray(value) && value.length > 100) throw new AppError('too_large')
   if (
     typeof value === 'string' &&
@@ -19,12 +27,11 @@ function guard(value: unknown) {
       value.includes(bundled.signKey) ||
       value.includes(bundled.clientId))
   )
-    throw new AppError('internal')
+    throw blocked(path)
   if (value && typeof value === 'object')
     for (const [k, v] of Object.entries(value)) {
-      if (/token|cookie|authorization|sign_?key|signed_?url/i.test(k))
-        throw new AppError('internal')
-      guard(v)
+      if (secretKey(k)) throw blocked(`${path}.${k}`)
+      guard(v, `${path}.${k}`)
     }
 }
 const instructions =
