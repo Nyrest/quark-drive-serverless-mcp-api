@@ -34,7 +34,6 @@ export default {
   everywhere: 'Sign out everywhere',
   everyHint: 'Sign out on all devices, including this one?',
   deviceHint: 'Sign out that device? You’ll need to sign in again on it.',
-  membership: 'Membership type',
   upgrade: 'View upgrade options',
   renewed: 'Last renewed',
   next: 'Next renewal',

@@ -1,6 +1,11 @@
 export default {
   used: '{used} of {total} used',
   title: 'Home',
+  hello: 'Hi, {name}',
+  free: 'Free space',
+  total: 'Total space',
+  until: 'Member until',
+  manage: 'Manage connection',
   ready: 'Ready',
   service: 'Your service',
   count: '{count} connected',

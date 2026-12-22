@@ -3,7 +3,8 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
 import { apps } from '@/lib/data'
-import { clients } from '@/lib/clients'
+import { clients, type Client } from '@/lib/clients'
+import { AppLogo } from '@/components/app-logo'
 import { disconnectApp } from '@/server/functions/apps'
 import { Confirm, Region, Relative } from '@/components/shared'
 import { Permissions } from '@/components/permissions'
@@ -33,6 +34,9 @@ function Apps() {
                       <div className="row">
                         <div>
                           <div className="app-name">
+                            <span className="charge" data-charge="apps" aria-hidden="true">
+                              {Array.from(name)[0]?.toUpperCase()}
+                            </span>
                             <strong>{name}</strong>
                             {!a.manual && <small>{t('apps.unverified')}</small>}
                           </div>
@@ -71,12 +75,9 @@ function Apps() {
         }}
       </Region>
       {(['chat', 'coding', 'other'] as const).map((group) => (
-        <section
-          key={group}
-          className={group === 'other' ? 'panel stack single-app' : 'panel stack'}
-        >
+        <section key={group} className="stack">
           {group !== 'other' && <h2>{t(`apps.${group}`)}</h2>}
-          <ul className="rows app-list">
+          <ul className="app-grid">
             {Object.entries(clients)
               .filter(
                 ([id]) =>
@@ -89,11 +90,12 @@ function Apps() {
               )
               .map(([id, [name, note]]) => (
                 <li key={id}>
-                  <a className="row" href={`/apps/${id}`}>
-                    <div>
+                  <a className="tile" href={`/apps/${id}`}>
+                    <AppLogo id={id as Client} />
+                    <span>
                       {id === 'claude' ? t('apps.claude') : name || t('apps.other')}
                       <small>{t(`apps.${note}`)}</small>
-                    </div>
+                    </span>
                     <ChevronRight aria-hidden />
                   </a>
                 </li>

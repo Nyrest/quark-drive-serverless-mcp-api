@@ -11,6 +11,7 @@ import { useI18n } from '@/i18n'
 import { listTransfers, changeTransfer, getTransfer } from '@/server/functions/transfers'
 import { Button } from './ui/button'
 import { savingState, transferError } from '@/lib/saving'
+import { TransfersGlyph } from './glyphs'
 import { Thin } from './line'
 import { Region, Confirm, useAction, useNow, CopyValue } from './shared'
 export function records(limit: number) {
@@ -120,12 +121,18 @@ function Row({ item, now, selected }: { item: Item; now: number | undefined; sel
   return (
     <li className="transfer" id={`transfer-${id}`}>
       <div className="file">
-        <strong>{name}</strong>
-        {failed && <small className="danger">{failureReason(item, t)}</small>}
-        <small>
-          <Icon aria-hidden />
-          {t(`transfers.${direction}`)}
-        </small>
+        <span
+          className="charge"
+          data-charge={direction === 'upload' ? 'apps' : 'drive'}
+          aria-hidden="true"
+        >
+          <Icon />
+        </span>
+        <div>
+          <strong>{name}</strong>
+          {failed && <small className="danger">{failureReason(item, t)}</small>}
+          <small>{t(`transfers.${direction}`)}</small>
+        </div>
       </div>
       <div className="progress" title={progress(exact)}>
         <Thin value={saving ? 1 : bytes} max={saving ? 1 : size} label={label} />
@@ -243,13 +250,16 @@ export function Transfers({ recent = false }: { recent?: boolean }) {
           return (
             <>
               {!items.length ? (
-                <>
+                <div className="empty">
+                  <span className="station-symbol" aria-hidden="true">
+                    <TransfersGlyph />
+                  </span>
                   <p>{t('transfers.empty')}</p>
                   <div className="actions">
                     <a href="/apps">{t('apps.guide')}</a>
                     <a href="/skill/quark-drive.zip">{t('transfers.python')}</a>
                   </div>
-                </>
+                </div>
               ) : !shown.length ? (
                 <p>{t('transfers.none')}</p>
               ) : (

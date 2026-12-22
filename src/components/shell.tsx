@@ -1,15 +1,16 @@
-import { Brand } from './brand'
+import { Brand, Poster } from './brand'
+import { AppsGlyph, HomeGlyph, SettingsGlyph, TransfersGlyph } from './glyphs'
 import { useEffect } from 'react'
-import { Link, Outlet, useLocation } from '@tanstack/react-router'
-import { House, ArrowDownUp, Blocks, Settings } from 'lucide-react'
+import { getRouteApi, Link, Outlet, useLocation } from '@tanstack/react-router'
 import { useI18n, type MessageKey } from '../i18n'
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from './ui/select'
 const nav = [
-  ['/', 'home.title', House],
-  ['/transfers', 'transfers.title', ArrowDownUp],
-  ['/apps', 'apps.title', Blocks],
-  ['/settings', 'settings.title', Settings],
+  ['/', 'home.title', HomeGlyph],
+  ['/transfers', 'transfers.title', TransfersGlyph],
+  ['/apps', 'apps.title', AppsGlyph],
+  ['/settings', 'settings.title', SettingsGlyph],
 ] as const
+const root = getRouteApi('__root__')
 function change(key: string, value: string) {
   // biome-ignore lint/suspicious/noDocumentCookie: non-sensitive SSR preferences must work in browsers without Cookie Store.
   document.cookie =
@@ -57,7 +58,8 @@ export function PreferencesForm() {
   )
 }
 export function Shell() {
-  const { t } = useI18n()
+  const { t } = useI18n(),
+    session = root.useRouteContext().session
   const path = useLocation({ select: (l) => l.pathname })
   useEffect(() => {
     if (path) document.querySelector('main')?.focus({ preventScroll: true })
@@ -65,6 +67,7 @@ export function Shell() {
   const signedOut = ['/setup', '/login', '/consent'].includes(path)
   return signedOut ? (
     <div className="guest">
+      <Poster />
       <main tabIndex={-1}>
         <Outlet />
       </main>
@@ -79,11 +82,19 @@ export function Shell() {
         <nav aria-label={t('common.navigation')}>
           {nav.map(([to, key, Icon]) => (
             <Link key={to} to={to} activeOptions={{ exact: to === '/' }}>
-              <Icon aria-hidden />
+              <Icon />
               {t(key)}
             </Link>
           ))}
         </nav>
+        {session && (
+          <a className="signed-in" href="/settings/security" title={session.email}>
+            <span className="charge" data-charge="apps" aria-hidden="true">
+              {session.email[0].toUpperCase()}
+            </span>
+            <span>{session.email}</span>
+          </a>
+        )}
       </aside>
       <main tabIndex={-1}>
         {path === '/' && <Brand />}

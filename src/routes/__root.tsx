@@ -1,4 +1,5 @@
 import { favicon } from '@/components/brand'
+import touchIcon from '@/assets/touch-icon.png?no-inline'
 import { createRootRouteWithContext, redirect, HeadContent, Scripts } from '@tanstack/react-router'
 import { createIsomorphicFn, createServerFn } from '@tanstack/react-start'
 import { getRequest, getRequestHeaders } from '@tanstack/react-start/server'
@@ -18,7 +19,10 @@ const rawSearch = createIsomorphicFn()
 const prefs = createServerFn({ method: 'GET' }).handler(() => preferences(getRequestHeaders()))
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   head: () => ({
-    links: [{ rel: 'icon', href: favicon }],
+    links: [
+      { rel: 'icon', href: favicon },
+      { rel: 'apple-touch-icon', href: touchIcon },
+    ],
     meta: [
       { charSet: 'utf-8' },
       { name: 'viewport', content: 'width=device-width, initial-scale=1' },

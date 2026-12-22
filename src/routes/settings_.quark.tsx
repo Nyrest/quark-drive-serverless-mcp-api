@@ -12,6 +12,7 @@ import {
 } from '@/server/functions/connection'
 import { Settings } from '@/components/settings'
 import { Region, Confirm, useAction, useNow } from '@/components/shared'
+import { Identity } from '@/components/account'
 import { Thin } from '@/components/line'
 import { Button } from '@/components/ui/button'
 export const Route = createFileRoute('/settings_/quark')({
@@ -125,11 +126,7 @@ function Drive() {
                   <Region q={info}>
                     {(a) => (
                       <>
-                        <strong>{a.userInfo?.nickname ?? t('common.unknown')}</strong>
-                        <div className="row">
-                          <span>{t('settings.membership')}</span>
-                          {a.vipInfo?.vipType ?? t('common.unknown')}
-                        </div>
+                        <Identity info={a} />
                         <Button variant="outline" {...upgrade.props} onClick={upgrade.run}>
                           {t('settings.upgrade')}
                         </Button>

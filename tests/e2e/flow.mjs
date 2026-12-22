@@ -533,9 +533,9 @@ try {
   await page.locator('.track[data-state="live"]').first().waitFor()
   assert.equal(
     await page
-      .locator('.track[data-state="live"] line')
+      .locator('.track[data-state="live"] .coil')
       .first()
-      .evaluate((line) => getComputedStyle(line).animationName),
+      .evaluate((coil) => getComputedStyle(coil).animationName),
     'none',
   )
   assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth))

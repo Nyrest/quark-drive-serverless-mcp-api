@@ -71,5 +71,6 @@ export default {
   copilot3: 'Check /mcp and configure the HTTP entry again.',
   other1: 'Look for remote server settings that support Streamable HTTP, then paste this address.',
   approve: 'Sign in when prompted, review the permissions and approve only what you need.',
-  other3: 'Check the tool list and the exact callback address shown by your app, then disconnect and reconnect.',
+  other3:
+    'Check the tool list and the exact callback address shown by your app, then disconnect and reconnect.',
 }

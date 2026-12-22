@@ -1,9 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useState, useEffect } from 'react'
-import { Blocks, Cloud, Server } from 'lucide-react'
 import { needsReconnect, health, apps, account, guidance } from '@/lib/data'
-import { Line, Thin } from '@/components/line'
+import { Account, nickname } from '@/components/account'
+import { AppsGlyph, DriveGlyph, ServiceGlyph } from '@/components/glyphs'
+import { Line } from '@/components/line'
 import { Region, CopyValue } from '@/components/shared'
 import { records, Transfers } from '@/components/transfers'
 import { useI18n } from '@/i18n'
@@ -25,18 +26,20 @@ export const Route = createFileRoute('/')({
   component: Home,
 })
 function Home() {
-  const { t, number, size, exact } = useI18n(),
+  const { t, number } = useI18n(),
     h = useQuery(health),
     a = useQuery(apps)
   const info = useQuery({
     ...account(h.data?.generation ?? 0),
     enabled: h.data?.phase === 'connected',
   })
+  const live = h.data?.phase === 'connected' ? h.data : undefined
+  const name = live && nickname(info.data)
   const [hidden, set] = useState<string[]>()
   useEffect(() => set((localStorage.getItem(guidance) ?? '').split(',')), [])
   return (
     <>
-      <h1>{t('home.title')}</h1>
+      <h1>{name ? t('home.hello', { name }) : t('home.title')}</h1>
       <Region q={h}>
         {(s) => (
           <Region q={a}>
@@ -98,14 +101,14 @@ function Home() {
                               : 'common.disconnected',
                         ),
                         state: live ? 'live' : expired ? 'broken' : 'off',
-                        icon: Cloud,
+                        icon: DriveGlyph,
                         href: live ? '/settings/quark' : '/connect',
                       },
                       {
                         title: t('home.service'),
                         detail: t('home.ready'),
                         state: 'live',
-                        icon: Server,
+                        icon: ServiceGlyph,
                         href: '/settings',
                       },
                       {
@@ -115,7 +118,7 @@ function Home() {
                           ? t('home.count', { count: number(count) })
                           : t('common.disconnected'),
                         state: count ? 'live' : 'off',
-                        icon: Blocks,
+                        icon: AppsGlyph,
                         href: '/apps',
                       },
                     ]}
@@ -126,38 +129,9 @@ function Home() {
           </Region>
         )}
       </Region>
-      {h.data?.phase === 'connected' && (
+      {live && (
         <>
-          <section className="storage">
-            <h2>{t('home.storage')}</h2>
-            {h.data?.phase === 'connected' ? (
-              <Region q={info}>
-                {({ vipInfo: v }) => {
-                  if (
-                    v?.used == null ||
-                    v.capacity == null ||
-                    !(Number(v.capacity) > 0) ||
-                    !(Number(v.used) >= 0)
-                  )
-                    return <p>{t('home.unavailable')}</p>
-                  const usage = (format: (n: number) => string) =>
-                    t('home.used', {
-                      used: format(Number(v.used)),
-                      total: format(Number(v.capacity)),
-                    })
-                  const label = usage(size)
-                  return (
-                    <>
-                      <Thin value={Number(v.used)} max={Number(v.capacity)} label={label} />
-                      <p title={usage(exact)}>{label}</p>
-                    </>
-                  )
-                }}
-              </Region>
-            ) : (
-              <p>{t('home.wait')}</p>
-            )}
-          </section>
+          <Region q={info}>{(data) => <Account info={data} status={live} />}</Region>
           <Transfers recent />
         </>
       )}

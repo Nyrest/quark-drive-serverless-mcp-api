@@ -53,7 +53,9 @@ function Success() {
       <p role="status" className="live">
         {t('common.connected')}
       </p>
-      <a href="/apps">{t('apps.guide')}</a>
+      <Button asChild>
+        <a href="/apps">{t('apps.guide')}</a>
+      </Button>
     </div>
   )
 }
@@ -134,7 +136,11 @@ function Binding({ reconnect }: { reconnect: boolean }) {
                       code: b.upstreamCode ?? b.error ?? '—',
                     })}
               </p>
-              {done && <a href="/apps">{t('apps.guide')}</a>}
+              {done && (
+                <Button asChild>
+                  <a href="/apps">{t('apps.guide')}</a>
+                </Button>
+              )}
               {waiting && b.pageUrl && (
                 <>
                   {waiting && elapsed >= 10 && (

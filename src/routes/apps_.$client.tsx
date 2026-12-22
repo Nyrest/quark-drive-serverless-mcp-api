@@ -8,7 +8,7 @@ import {
 } from '@/components/ui/select'
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { useI18n } from '@/i18n'
 import { appName } from '@/lib/app-name'
 import { clients, type Client } from '@/lib/clients'
@@ -17,6 +17,7 @@ import { apps, resource } from '@/lib/data'
 import { getTokens } from '@/server/functions/tokens'
 import { checkConnection } from '@/server/functions/apps'
 import { CopyValue, Region, useNow } from '@/components/shared'
+import { AppLogo } from '@/components/app-logo'
 import { Button } from '@/components/ui/button'
 const tokens = resource('tokens', getTokens)
 export const Route = createFileRoute('/apps_/$client')({
@@ -43,11 +44,14 @@ function Guide() {
         <ChevronLeft aria-hidden />
         {t('apps.title')}
       </a>
-      <h1>{id === 'claude' ? t('apps.claude') : name}</h1>
+      <div className="guide-title">
+        <AppLogo id={id} />
+        <h1>{id === 'claude' ? t('apps.claude') : name}</h1>
+      </div>
       <section className="panel stack">
         <ol className="steps">
           {guide.steps.map(([key, value], i) => (
-            <li key={key} value={i + 1} data-active={step === i}>
+            <li key={key} style={{ '--step': i + 1 } as CSSProperties} data-active={step === i}>
               <div className="stack">
                 {guide.install && i === 0 ? (
                   <Button asChild>
@@ -62,7 +66,7 @@ function Guide() {
               </div>
             </li>
           ))}
-          <li data-active={step === last} value={last + 1}>
+          <li data-active={step === last} style={{ '--step': last + 1 } as CSSProperties}>
             <p className="check-step">{t('apps.checkStep')}</p>
             <Check name={name} id={id} />
           </li>

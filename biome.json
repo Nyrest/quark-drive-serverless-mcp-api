@@ -7,10 +7,17 @@
       "!!**/bindings.d.ts",
       "!!**/bundled.server.ts",
       "!!**/node_modules",
-      "!!**/dist"
+      "!!**/dist",
+      "!!src/assets/logos"
     ]
   },
   "formatter": { "indentStyle": "space", "lineWidth": 100 },
   "javascript": { "formatter": { "semicolons": "asNeeded", "quoteStyle": "single" } },
-  "linter": { "enabled": true, "rules": { "preset": "recommended" } }
+  "linter": { "enabled": true, "rules": { "preset": "recommended" } },
+  "overrides": [
+    {
+      "includes": ["src/styles/app.css"],
+      "linter": { "rules": { "style": { "noDescendingSpecificity": "off" } } }
+    }
+  ]
 }

@@ -1,6 +1,11 @@
 export default {
   used: '已用 {used}，共 {total}',
   title: '首页',
+  hello: '嗨，{name}',
+  free: '剩余空间',
+  total: '总空间',
+  until: '会员到期',
+  manage: '管理连接',
   ready: '已就绪',
   service: '你的服务',
   count: '已连接 {count} 个',
