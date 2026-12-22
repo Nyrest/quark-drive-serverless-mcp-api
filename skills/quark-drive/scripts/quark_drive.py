@@ -16,7 +16,7 @@ import uuid
 
 from quark_http import (Client, Error, atomic, clean, config_path, pair, paired_path, require,
                         segment)
-from quark_transfer import Job, state_path
+from quark_transfer import Job, outcome, state_path
 
 
 class Parser(argparse.ArgumentParser):
@@ -245,7 +245,7 @@ def transfer(c, args, emit):
             if job:
                 emit(job.run_upload(args.workers))
             else:
-                emit(dict(jobId=job_id, status=r['status']))
+                emit(outcome(r))
                 if directory and r['status'] == 'success':
                     for child in path.iterdir():
                         visit(child, job_id)
@@ -278,7 +278,7 @@ def resume(c, a):
     else:
         r = c.api('/transfers/' + local.stem)['data']
     if r['directory'] or r['status'] in ('success', 'skipped', 'cancelled', 'completed'):
-        return {'jobId': r['id'], 'status': r['status']}
+        return outcome(r)
     if r['direction'] == 'upload':
         if not state_path(c, r['id']).exists():
             if not a.file or Path(a.file).name != r['name'] or r.get('attempt'):
@@ -418,6 +418,11 @@ def main():
                     summary.setdefault('errors', []).append({k: row[k] for k in
                         ('error', 'upstreamCode', 'upstreamMessage', 'recovery', 'jobId') if k in row})
                 summary['skipped'] += int(row.get('status') == 'skipped')
+                # Keep the printed summary short. The report lists every file.
+                if a.cmd == 'upload' and row.get('status') == 'success' and row.get('fid'):
+                    files = summary.setdefault('files', [])
+                    if len(files) < 20:
+                        files.append({k: row[k] for k in ('name', 'fid')})
                 if row.get('jobId'):
                     summary['lastJobId'] = row['jobId']
             summary['result'] = run(client, a, emit)

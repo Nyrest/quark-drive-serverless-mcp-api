@@ -366,7 +366,10 @@ class ClientTests(unittest.TestCase):
     def test_small(self):
         self.challenge_expired = True
         self.expire = True
-        self.cli('upload', self.source)
+        result = self.cli('upload', self.source)
+        self.assertEqual(result['files'], [{'name': self.source.name, 'fid': 'test'}])
+        self.assertEqual(json.loads(Path(result['report']).read_text())['fid'], 'test')
+        self.assertEqual(self.cli('resume', result['lastJobId'])['result']['fid'], 'test')
         self.assertEqual(self.puts, [1])
         self.instant = True
         self.source.write_bytes(b'')

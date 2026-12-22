@@ -7,7 +7,7 @@ import { operations } from '../../src/server/registry'
 
 test('the normalized Skill archive is reproducible and covers every registry operation', async () => {
   const { files, entry, zip, etag } = published
-  expect(entry.frontmatter.metadata).toMatchObject({ version: '1.0.7' })
+  expect(entry.frontmatter.metadata).toMatchObject({ version: '1.0.8' })
   expect(await publish(operations)).toEqual(published)
   const table = files['references/operations.md']
   for (const op of operations) expect(table).toContain(`| ${op.id} |`)

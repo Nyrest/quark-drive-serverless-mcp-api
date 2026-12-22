@@ -51,6 +51,13 @@ def fresh(grant, margin=0):
     return expiry is None or expiry > (time.time() + margin) * 1000
 
 
+def outcome(record):
+    row = dict(jobId=record['id'], status=record['status'])
+    if record['direction'] == 'upload':
+        row.update({k: record[k] for k in ('name', 'fid') if record.get(k)})
+    return row
+
+
 class Job:
     def __init__(self, client, record, path=None, directory=None, overwrite=False, restarted=False):
         self.c, self.r = client, record
@@ -331,7 +338,7 @@ class Job:
                     self.reconcile()
         self.check()
         self.save('success')
-        return dict(jobId=self.id, status='success', instant=self.r.get('instant', False))
+        return dict(outcome(self.r), instant=self.r.get('instant', False))
 
     def authorize(self):
         if self.direct and (not self.grant or not fresh(self.grant, 300)):

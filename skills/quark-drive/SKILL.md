@@ -2,7 +2,7 @@
 name: quark-drive
 description: Browse, search, rename, organize, share and transfer Quark Drive files, check account status and ask questions about supported documents. 浏览、搜索、重命名、整理、分享和传输夸克网盘文件，查看账号状态并提问。
 metadata:
-  version: "1.0.7"
+  version: "1.0.8"
 ---
 
 # Quark Drive / 夸克网盘
