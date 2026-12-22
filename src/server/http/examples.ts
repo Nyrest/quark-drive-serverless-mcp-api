@@ -15,6 +15,8 @@ export function examples(zh: boolean): Record<string, Record<string, unknown>> {
   const approved = { taskId, candidateId, digest: '0'.repeat(64) }
   return {
     'jobs.resume': { id },
+    'guide.get': { path: 'references/transfers.md' },
+    'transfer.pair_script': { code: '0'.repeat(64) },
     'account.status': {},
     'account.info': {},
     'account.benefits': {},

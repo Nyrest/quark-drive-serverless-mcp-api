@@ -245,6 +245,8 @@ test('assistant question, result and job resumption', async () => {
 test('download reads, progress, local cleanup and publication', async () => {
   const { responses, run } = scenario()
   responses.push(ok(file), ok(file), ok(file), ok(file), ok(file))
+  await run('guide.get', false, {})
+  await run('transfer.pair_script', false)
   const { jobId: id } = await run('transfer.create_download', false, { fid: 'one' })
   await run('transfer.list', false, {})
   await run('transfer.get', false, { id })

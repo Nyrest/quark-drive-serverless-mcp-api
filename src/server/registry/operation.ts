@@ -7,6 +7,7 @@ import type { Env } from '../env'
 import type { Principal } from './principal'
 import type { Confirmations } from './confirmations'
 export type ToolName =
+  | 'quark_guide'
   | 'quark_account'
   | 'quark_account_disconnect'
   | 'quark_browse'
@@ -74,6 +75,8 @@ export interface OperationDef<
   confirm?: 'token' | 'conditional'
   rest: { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; path: string; stream?: 'input' | 'output' }
   mcp: { tool: ToolName; action: string } | { restOnly: string }
+  // Published files only. Never set this for account data or upstream replies.
+  publicOutput?: true
   skill: string[]
   skillOptions?: Record<string, string | { omitted: string }>
   binding?(ctx: OpContext, input: z.output<I>): Promise<unknown>

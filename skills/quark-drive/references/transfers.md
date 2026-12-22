@@ -14,7 +14,7 @@ python scripts/quark_drive.py resume JOB_ID
 python scripts/quark_drive.py resume JOB_ID --file MOVED_PATH
 ```
 
-Omit both parent and policy to let Quark choose. Ask by default on a known collision. Checks cannot prevent races. Review skipped and failed children separately. Directory success covers the folder itself. Symlinks are ignored. Protect private files before expanding globs. Downloads use numbered names unless the user explicitly approved --overwrite. Keep the partial file and private state. Resume a pending creation using pendingId after an interruption. For an unstarted upload created by the same personal token add --file PATH. Never change the source or use another account. Use one process per job. After confirming cleanup use `delete-record JOB_ID` for the service record only. Cloud files and local files remain.
+Omit both parent and policy to let Quark choose. Ask by default on a known collision. Checks cannot prevent races. Review skipped and failed children separately. Directory success covers the folder itself. Symlinks are ignored. Protect private files before expanding globs. Downloads use numbered names unless the user explicitly approved --overwrite. Keep the partial file and private state. Resume a pending creation using pendingId after an interruption. For an unstarted upload created by the same app or personal token add --file PATH. Never change the source or use another account. Use one process per job. After confirming cleanup use `delete-record JOB_ID` for the service record only. Cloud files and local files remain.
 
 仅在可信设备授予直连下载权限。确认本地路径和目标目录后传输。未指定目录时同时省略策略。目录成功不代表全部子项成功。下载默认自动编号，覆盖需确认。保留断点和临时文件，使用相同令牌恢复，每个任务只运行一个进程。删除记录不会删除云端或本地文件。
 

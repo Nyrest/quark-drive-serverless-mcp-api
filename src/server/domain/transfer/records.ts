@@ -149,7 +149,12 @@ export async function list(ctx: Access, input: z.output<typeof filters>) {
   }
 }
 function receipt(r: Transfer) {
-  return { jobId: r.id, record: r, command: `python scripts/quark_drive.py resume ${r.id}` }
+  const file = r.direction === 'upload' && !r.directory ? ' --file PATH' : ''
+  return {
+    jobId: r.id,
+    record: r,
+    command: `python scripts/quark_drive.py resume ${r.id}${file}`,
+  }
 }
 export async function replacement(ctx: OpContext, replaces: string) {
   const row = await ctx.db

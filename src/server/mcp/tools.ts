@@ -22,8 +22,10 @@ function guard(value: unknown) {
       guard(v)
     }
 }
-function safeText(value: unknown) {
-  guard(value)
+const instructions =
+  "Quark Drive files, sharing and transfers. If the quark-drive skill is not installed, call quark_guide first. It returns the skill and the commands that install its local script. Uploads and downloads run in that script, which reads and hashes files on the user's machine. Never send file contents or hashes through these tools."
+function safeText(value: unknown, published = false) {
+  if (!published) guard(value)
   const text = JSON.stringify(value)
   if (new TextEncoder().encode(text).length > 65536) throw new AppError('too_large')
   return text
@@ -77,7 +79,7 @@ export function registerTools(server: McpServer, ctx: OpContext) {
           if (!op) throw new AppError('forbidden')
           const result = await execute(op, ctx, fields)
           return {
-            content: [{ type: 'text' as const, text: safeText(result) }],
+            content: [{ type: 'text' as const, text: safeText(result, op.publicOutput) }],
             structuredContent: { ...result },
           }
         } catch (error) {
@@ -97,7 +99,7 @@ export function mcp(request: Request, ctx: OpContext) {
   return createMcpHandler(() => {
     const server = new McpServer(
       { name: 'quark-drive', version: '0.1.0' },
-      { extensions: [skillsExtension()] },
+      { instructions, extensions: [skillsExtension()] },
     )
     registerTools(server, ctx)
     return server

@@ -14,7 +14,8 @@ import tempfile
 import time
 import uuid
 
-from quark_http import Client, Error, atomic, clean, require, segment
+from quark_http import (Client, Error, atomic, clean, config_path, pair, paired_path, require,
+                        segment)
 from quark_transfer import Job, state_path
 
 
@@ -31,6 +32,7 @@ def arguments():
     parser = Parser(allow_abbrev=False, description='Quark Drive / 夸克网盘')
     commands = parser.add_subparsers(dest='cmd', required=True)
     commands.add_parser('status')
+    commands.add_parser('connect').add_argument('--url', required=True)
     listing = commands.add_parser('list')
     listing.add_argument('--direction', choices=['upload', 'download'])
     listing.add_argument('--state', type=str.lower)
@@ -228,7 +230,7 @@ def transfer(c, args, emit):
         try:
             require(directory or path.is_file(), 'regular_files_only')
             require(path != c.home and c.home not in path.parents and
-                    path != Path(os.getenv('QUARK_DRIVE_CONFIG', Path.home() / '.quark-drive/config.json')).resolve(),
+                    path not in (config_path().resolve(), paired_path().resolve()),
                     'private_file')
             st = path.stat()
             fields = dict(name=path.name, size=0 if directory else st.st_size,
@@ -386,6 +388,10 @@ def main():
     status = 0
     try:
         a = arguments()
+        if a.cmd == 'connect':
+            print(json.dumps(dict(code=pair(a.url), next='Pass this code to quark_transfers_change '
+                                  'with action pair_script. It is not a secret.')))
+            return 0
         client = Client()
         directory, prefix = client.home, a.cmd + '-'
         task = a.cmd == 'find' and a.task_dir is not None

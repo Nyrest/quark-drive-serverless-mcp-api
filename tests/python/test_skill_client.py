@@ -72,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
                     length -= len(chunk)
                 return self.reply(403)
         else:
-            if path == '/trap' or self.headers.get('Authorization') != 'Bearer ' + PAT:
+            if path == '/trap' or self.headers.get('Authorization') != 'Bearer ' + s.pat:
                 s.leak = True
                 return self.reply(400)
         if self.command == 'PUT':
@@ -319,6 +319,7 @@ class ClientTests(unittest.TestCase):
         self.no_validator = self.needs_zero = self.unknown = False
         self.quota = self.starts = self.resumes = 0
         self.r = {}
+        self.pat = PAT
         self.direct, self.storage = self.serve()
         _, self.service = self.serve()
 
@@ -370,6 +371,29 @@ class ClientTests(unittest.TestCase):
         self.instant = True
         self.source.write_bytes(b'')
         self.cli('upload', self.source)
+        self.assertEqual(self.puts, [1])
+
+    def test_pairing(self):
+        folder = self.work / 'private'
+        env = {k: v for k, v in os.environ.items() if not k.startswith('QUARK_DRIVE_')}
+        env.update(QUARK_DRIVE_CONFIG=str(folder / 'config.json'), QUARK_DRIVE_STATE=str(self.state))
+        def run(*args):
+            return subprocess.run([sys.executable, str(SCRIPTS / 'quark_drive.py'), *map(str, args)],
+                                  env=env, capture_output=True, text=True, timeout=60)
+        missing = run('status')
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn('connect', json.loads(missing.stdout)['recovery'])
+        self.assertEqual(run('connect', '--url', 'http://example.org').returncode, 2)
+        result = run('connect', '--url', self.service)
+        saved = json.loads((folder / 'connection.json').read_text())
+        self.assertNotIn(saved['token'], result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)['code'], hashlib.sha256(saved['token'].encode()).hexdigest())
+        self.assertRegex(saved['token'], r'^qdm_[A-Za-z0-9_-]{43}$')
+        self.assertEqual([p.name for p in folder.iterdir()], ['connection.json'])
+        # The saved file passes the client's own privacy check and works for a transfer.
+        self.pat = saved['token']
+        result = run('upload', self.source)
+        self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.puts, [1])
 
     def test_changed(self):

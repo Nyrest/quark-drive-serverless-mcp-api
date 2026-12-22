@@ -46,6 +46,7 @@ test('threshold boundaries and private actions', () => {
   expect(operations.filter((op) => 'tool' in op.mcp).map((op) => op.id)).toEqual([
     'transfer.list',
     'transfer.get',
+    'transfer.pair_script',
     'transfer.create_upload',
     'transfer.create_download',
     'transfer.resume',

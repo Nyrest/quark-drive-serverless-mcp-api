@@ -40,6 +40,8 @@ export async function authenticateMcp(
       if (row && error instanceof AppError && error.code === 'unauthorized') return invalid()
       throw error
     }
+    // Paired scripts use REST only.
+    if (principal.script) return invalid()
     return next(principal)
   }
   if (!row) throw new AppError('unauthorized')

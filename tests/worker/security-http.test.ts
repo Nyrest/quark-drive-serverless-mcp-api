@@ -1,6 +1,7 @@
 import { env, exports } from 'cloudflare:workers'
 import { makeAuth } from '../../src/server/auth/config'
-import { registerManual } from '../../src/server/auth/apps'
+import { registerManual, unlink } from '../../src/server/auth/apps'
+import { sha256 } from '../../src/server/crypto'
 import { applyD1Migrations, runInDurableObject } from 'cloudflare:test'
 import { toJSON } from 'seroval'
 import { beforeAll, expect, test } from 'vitest'
@@ -422,7 +423,7 @@ test('owner pages and subsequent anonymous requests are private and omit credent
 })
 
 const sample = examples(false)
-async function oauthCredentials() {
+async function oauthCredentials(scope = 'drive.read offline_access') {
   const callback = 'https://app.example.org/callback'
   const { clientId, clientSecret } = await registerManual(
     new Request(origin, { headers: { cookie, origin } }),
@@ -441,7 +442,7 @@ async function oauthCredentials() {
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: callback,
-    scope: 'drive.read offline_access',
+    scope,
     prompt: 'consent',
     response_type: 'code',
     resource,
@@ -492,8 +493,90 @@ async function oauthCredentials() {
   const grant = await issued.json<{ access_token: string; refresh_token: string }>()
   expect(Boolean(grant.refresh_token)).toBe(true)
   expect((await catalogue(grant.access_token)).has('quark_browse')).toBe(true)
-  return grant
+  return { ...grant, clientId }
 }
+test('a paired script moves files for its app only while the app has access', async () => {
+  const grant = await oauthCredentials('drive.read transfer offline_access')
+  const other = await oauthCredentials()
+  const secret = `qdm_${randomSecret()}`
+  const code = await sha256(secret)
+  async function call(token: string, name: string, request: Record<string, unknown>) {
+    const res = await worker('/mcp', {
+      method: 'POST',
+      headers: {
+        ...json,
+        authorization: `Bearer ${token}`,
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name, arguments: { request } },
+      }),
+    })
+    return { status: res.status, frame: frameOf(await res.text()) }
+  }
+  const pair = (token: string, value = code) =>
+    call(token, 'quark_transfers_change', { action: 'pair_script', code: value })
+  const rest = async (path: string, init: RequestInit = {}) =>
+    (
+      await worker(`/api/v1${path}`, {
+        ...init,
+        headers: { ...json, authorization: `Bearer ${secret}` },
+      })
+    ).status
+
+  const guide = await call(other.access_token, 'quark_guide', { action: 'get' })
+  const { setup, files } = guide.frame.result.structuredContent.data
+  expect(setup.connect).toContain(`--url ${origin}`)
+  expect(setup.install).toContain(setup.sha256)
+  for (const { path } of files) {
+    const read = await call(other.access_token, 'quark_guide', { action: 'get', path })
+    expect(read.frame.result.isError, path).toBeFalsy()
+  }
+
+  expect(await rest('/transfers')).toBe(401)
+  const refused = await pair(other.access_token)
+  expect(refused.frame.error ?? refused.frame.result.isError).toBeTruthy()
+  expect(await rest('/transfers')).toBe(401)
+  expect(
+    (await pair(grant.access_token)).frame.result.structuredContent.data.expiresAt,
+  ).toBeGreaterThan(Date.now())
+  const id = crypto.randomUUID()
+  await env.DB.prepare(
+    "INSERT INTO transfers(id,principal,direction,name,status,size,created_at,updated_at,details) VALUES(?,?,'upload','a','pending',1,1,1,?)",
+  )
+    .bind(
+      id,
+      `oauth:${grant.clientId}`,
+      JSON.stringify({
+        id,
+        direction: 'upload',
+        name: 'a',
+        size: 1,
+        directory: false,
+        createdAt: 1,
+      }),
+    )
+    .run()
+  expect(await rest(`/transfers/${id}`)).toBe(200)
+  expect(await rest('/files')).toBe(403)
+  expect(await rest(`/downloads/${id}/grant`, { method: 'POST', body: '{}' })).toBe(403)
+  // It cannot extend itself or act as an MCP client.
+  const body = JSON.stringify({ code: '1'.repeat(64) })
+  expect(await rest('/transfers/pair', { method: 'POST', body })).toBe(403)
+  expect((await pair(secret, '1'.repeat(64))).status).toBe(401)
+
+  await env.DB.prepare('UPDATE script_keys SET expires_at=? WHERE digest=?')
+    .bind(Date.now() - 1, code)
+    .run()
+  expect(await rest('/transfers')).toBe(401)
+  await pair(grant.access_token)
+  expect(await rest('/transfers')).toBe(200)
+  await unlink(env.DB, grant.clientId)
+  expect(await rest('/transfers')).toBe(401)
+})
 test('MCP OAuth access and refresh credentials never authenticate REST operations', async () => {
   const grant = await oauthCredentials()
   for (const op of operations) {
@@ -656,11 +739,11 @@ test('registry HTTP routes enforce bearer authentication and scope before dispat
         await res.body?.cancel()
       }
     }
-    // account.status explicitly accepts any non-empty granted scope.
+    // Status and the public guide accept any non-empty granted scope.
     const client = clients.get(op.scope)
     if (!client) throw Error('Unknown operation scope')
     const headers = bearer(client.token)
-    const status = op.id === 'account.status'
+    const status = op.id === 'account.status' || op.id === 'guide.get'
     const response = await rest(headers)
     expect(response.status, op.id).toBe(status ? 200 : 403)
     await response.body?.cancel()
@@ -672,7 +755,9 @@ test('registry HTTP routes enforce bearer authentication and scope before dispat
       expect(result.status, op.id).toBe(200)
       const raw = await result.text()
       const frame = frameOf(raw)
-      if (status) expect(frame.result?.structuredContent?.data?.phase).toBe('disconnected')
+      if (op.id === 'guide.get')
+        expect(frame.result?.structuredContent?.data?.text).toContain('Transfers')
+      else if (status) expect(frame.result?.structuredContent?.data?.phase).toBe('disconnected')
       else if (frame.error) expect([-32601, -32602], op.id).toContain(frame.error.code)
       else {
         expect(frame.result?.isError, op.id).toBe(true)

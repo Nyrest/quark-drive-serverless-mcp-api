@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { errors } from '../../shared/errors'
 import { operations } from '../registry'
 import { noticeSchema, wireInput, wireOutput } from '../registry/operation'
+import { openOperations } from '../registry/principal'
 import { examples } from './examples'
 
 extendZodWithOpenApi(z)
@@ -143,7 +144,7 @@ export function openapi(locale = 'en') {
     const scope =
       op.scope === 'job'
         ? t('the permission used to start this job', '启动此任务所用的权限')
-        : op.id === 'account.status'
+        : openOperations.has(op.id)
           ? t('any permission', '任意权限')
           : op.scope
     reg.registerPath({

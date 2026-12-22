@@ -1,11 +1,13 @@
 """Private configuration, atomic local files and origin-separated HTTP."""
 import ctypes
+import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
 import random
 import re
+import secrets
 import stat
 import tempfile
 import time
@@ -53,21 +55,84 @@ def win_private(path):
         kernel.CloseHandle(token)
 
 
-def config():
-    path = Path(os.getenv('QUARK_DRIVE_CONFIG', Path.home() / '.quark-drive/config.json'))
-    url, token = os.getenv('QUARK_DRIVE_URL'), os.getenv('QUARK_DRIVE_TOKEN')
-    if not (url or token) and path.exists():
-        info = path.lstat()
-        require(stat.S_ISREG(info.st_mode), 'permissions')
+def win_protect(path):
+    # Make the current user the owner and the only account with access.
+    from ctypes import wintypes as w
+    adv = ctypes.windll.advapi32
+    kernel = ctypes.windll.kernel32
+    ptr = ctypes.c_void_p
+    token, length = w.HANDLE(), w.DWORD()
+    require(adv.OpenProcessToken(w.HANDLE(-1), 8, ctypes.byref(token)), 'permissions')
+    text, sd = ptr(), ptr()
+    try:
+        adv.GetTokenInformation(token, 1, None, 0, ctypes.byref(length))
+        info = ctypes.create_string_buffer(length.value)
+        require(adv.GetTokenInformation(token, 1, info, length, ctypes.byref(length)), 'permissions')
+        require(adv.ConvertSidToStringSidW(ptr.from_buffer(info), ctypes.byref(text)), 'permissions')
+        sid = ctypes.wstring_at(text)
+        require(adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            w.LPCWSTR(f'O:{sid}D:P(A;;FA;;;{sid})'), 1, ctypes.byref(sd), None), 'permissions')
+        # Owner, access list, and no inherited access.
+        require(adv.SetFileSecurityW(w.LPCWSTR(str(path)), w.DWORD(0x80000005), sd), 'permissions')
+    finally:
+        kernel.LocalFree(sd)
+        kernel.LocalFree(text)
+        kernel.CloseHandle(token)
+
+
+def config_path():
+    return Path(os.getenv('QUARK_DRIVE_CONFIG', Path.home() / '.quark-drive/config.json'))
+
+
+def paired_path():
+    return config_path().with_name('connection.json')
+
+
+def pair(url):
+    """Keep a new secret on this machine and return the public code for it."""
+    parsed = checked(url)
+    require(parsed.path in ('', '/') and not parsed.query, 'origin')
+    path = paired_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    token = 'qdm_' + secrets.token_urlsafe(32)
+    # Protect the empty file before the secret goes in.
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    os.close(fd)
+    try:
         if os.name == 'nt':
-            win_private(path)
-        else:
-            require(info.st_uid == os.getuid() and not info.st_mode & 0o077, 'permissions')
-        with path.open('r', encoding='utf-8') as f:
-            require(os.path.samestat(info, os.fstat(f.fileno())), 'permissions')
-            data = json.load(f)
-        url, token = data['url'], data['token']
-    require(url and token and re.fullmatch(r'[!-~]+', token), 'configure')
+            win_protect(name)
+        with open(name, 'w', encoding='utf-8') as f:
+            json.dump(dict(url=url.rstrip('/'), token=token, expires=time.time() + 86400), f)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def load(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode), 'permissions')
+    if os.name == 'nt':
+        win_private(path)
+    else:
+        require(info.st_uid == os.getuid() and not info.st_mode & 0o077, 'permissions')
+    with path.open('r', encoding='utf-8') as f:
+        require(os.path.samestat(info, os.fstat(f.fileno())), 'permissions')
+        return json.load(f)
+
+
+def config():
+    url, token = os.getenv('QUARK_DRIVE_URL'), os.getenv('QUARK_DRIVE_TOKEN')
+    if not (url or token):
+        # A live pairing comes first. Otherwise use the saved personal token.
+        for path in (paired_path(), config_path()):
+            if path.exists():
+                data = load(path)
+                if data.get('expires', time.time() + 1) > time.time():
+                    url, token = data['url'], data['token']
+                    break
+    if not (url and token and re.fullmatch(r'[!-~]+', token)):
+        raise Error('configure', recovery='Run connect --url SERVICE_URL, then pass its code to quark_transfers_change pair_script. 请运行 connect，再将代码填入 pair_script。')
     parsed = checked(url)
     require(parsed.path in ('', '/') and not parsed.query, 'origin')
     return url.rstrip('/'), token
@@ -192,6 +257,8 @@ class Client:
         self.notice(err)
         if err.get('code') == 'account_changed':
             err.setdefault('recovery', 'Reconnect the original Quark account for this job. 请重新连接此任务原来的夸克账号。')
+        if reply.status == 401:
+            err['recovery'] = 'Run connect again and pass the new code to quark_transfers_change pair_script, or replace the personal token. 请重新运行 connect 并配对，或更换个人令牌。'
         upstream = err.get('upstream') or {}
         raise Error(err.get('code', 'http_error'), reply.status,
                     **{k: err[k] for k in ('notice', 'preview', 'recovery', 'requestId', 'existing') if k in err},
