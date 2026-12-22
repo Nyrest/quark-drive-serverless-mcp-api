@@ -19,13 +19,13 @@ function blocked(path: string) {
   console.error('Blocked output', path)
   return new AppError('internal')
 }
-function guard(value: unknown, path = '') {
+export function guard(value: unknown, path = '') {
   if (Array.isArray(value) && value.length > 100) throw new AppError('too_large')
   if (
     typeof value === 'string' &&
     (/(?:qdm_|bearer |https?:\/\/\S+\?[^\s]*(?:signature|token|auth_key|expires)=)/i.test(value) ||
-      value.includes(bundled.signKey) ||
-      value.includes(bundled.clientId))
+      // The client ID is public, and Quark puts it in its AI task IDs.
+      value.includes(bundled.signKey))
   )
     throw blocked(path)
   if (value && typeof value === 'object')

@@ -3,7 +3,8 @@ import { env } from 'cloudflare:workers'
 import { z } from 'zod'
 import { operations } from '../../src/server/registry'
 import { wireOutput } from '../../src/server/registry/operation'
-import { secretKey } from '../../src/server/mcp/tools'
+import { guard, secretKey } from '../../src/server/mcp/tools'
+import { bundled } from '../../src/server/quark/bundled.server'
 import { applyD1Migrations } from 'cloudflare:test'
 import { beforeAll, expect, test } from 'vitest'
 import { fixture, ok } from './share-fixture'
@@ -366,6 +367,10 @@ test('incremental save distinguishes submission rejection from task failure', as
       notice: { text: rejected ? '' : 'final' },
     })
   }
+})
+test('MCP returns AI task IDs, which contain the public client ID', () => {
+  expect(() => guard({ data: { taskId: `${bundled.clientId}_123` } })).not.toThrow()
+  expect(() => guard({ data: { access_token: 'x' } })).toThrow()
 })
 test('MCP can return every documented output field', () => {
   const found: string[] = []
