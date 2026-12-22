@@ -81,7 +81,7 @@ class Handler(BaseHTTPRequestHandler):
         if p.endswith('/get_authorize_page_url'):
             assert b['client_id']==app['clientId'] and b['client_device_id'] and b['agent_id']==h['x-agent-id']
             s.device = b['client_device_id']
-            return self.ok(dict(authorize_page_url='https://pan.quark.cn/auth',page_code='page',device_id='device'))
+            return self.ok(dict(authorize_page_url='https://pan.quark.cn/auth?page_code=page#/agent-oauth',page_code='page',device_id='device'))
         if p.endswith('/get_aac_by_pagecode'):
             assert q['page_code']=='page'
             return self.ok(dict(status='success',agent_auth_code='example'))

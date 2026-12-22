@@ -1,4 +1,4 @@
-﻿import { expect, test } from 'vitest'
+import { expect, test } from 'vitest'
 import { authorizePage, exchangeCredentials, expiry, unbindUrl } from '../../src/server/quark/auth'
 import { request } from '../../src/server/quark/client'
 import { dummy } from '../fixtures/fake-quark'
@@ -25,16 +25,16 @@ test('the complete authorization page preserves fragment and device, rejects ins
     'https://pan.quark.cn.invalid',
     'https://user@pan.quark.cn',
     'https://pan.quark.cn:8080',
-    'https://pan.quark.cn?x=hidden-code',
   ])
     await expect(page(url)).rejects.toThrow()
   const result = new URL(
-    (await page('https://pan.quark.cn/?device_id=present&other=test#/login')).url,
+    (await page('https://pan.quark.cn/?device_id=present&other=test&page_code=hidden-code#/login')).url,
   )
   expect(result.hash).toBe('#/login')
   expect(Object.fromEntries(result.searchParams)).toMatchObject({
     device_id: 'present',
     other: 'test',
+    page_code: 'hidden-code',
     client_device_id: 'uuid',
     scope: 'clouddrive.base clouddrive.netdisk',
     redirect_uri: '',

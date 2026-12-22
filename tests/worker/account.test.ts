@@ -1,4 +1,4 @@
-﻿import { applyD1Migrations, runInDurableObject } from 'cloudflare:test'
+import { applyD1Migrations, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { beforeAll, expect, test, vi } from 'vitest'
 import { quarkGateway } from '../../src/server/durable/account'
@@ -21,7 +21,7 @@ function gate() {
   return { promise, resolve }
 }
 const page = {
-  authorize_page_url: 'https://pan.quark.cn/login?other=yes#/app',
+  authorize_page_url: 'https://pan.quark.cn/login?other=yes&page_code=private-page#/app',
   page_code: 'private-page',
   device_id: 'page-id',
 }
@@ -87,7 +87,8 @@ test('binding is session-bound and alarms finish it after the tab closes', async
   await fixture(fake.send, async (a, tick) => {
     const start = await a.binding('a', 'start')
     expect(start.pageUrl?.endsWith('#/app')).toBe(true)
-    expect(JSON.stringify(start).includes(page.page_code)).toBe(false)
+    // The approval page needs the code that Quark put in its link.
+    expect(new URL(start.pageUrl ?? '').searchParams.get('page_code')).toBe(page.page_code)
     for (const action of ['start', 'status', 'cancel', 'manual'] as const)
       await expect(a.binding('b', action, 'manual')).rejects.toMatchObject({ code: 'forbidden' })
     await a.binding('a', 'status')

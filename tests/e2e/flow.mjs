@@ -36,7 +36,7 @@ const server = await createServer({
  const ok=data=>Response.json({status:0,data})
  const state=await db.prepare("SELECT value FROM settings WHERE key='fixture'").first('value')
  switch(url.pathname.split('/').pop()){
- case 'get_authorize_page_url':return ok({page_code:'sample-code',authorize_page_url:'https://pan.quark.cn/fixture'})
+ case 'get_authorize_page_url':return ok({page_code:'sample-code',authorize_page_url:'https://pan.quark.cn/fixture?page_code=sample-code#/agent-oauth'})
  case 'get_aac_by_pagecode':return ok(state==='approved'?{status:'success',agent_auth_code:'approved'}:{status:'pending'})
  case 'agent_auth_code':if(state==='expired-code')return ok({status:'expired'});if(state==='invalid-code')return Response.json({status:-1,errno:102});return ok({status:'confirmed',user_id:'demo',access_token:'fixture',refresh_token:'fixture',device_id:'demo',access_token_expires_at:Date.now()+3600000})
  case 'rotate':await new Promise(resolve=>setTimeout(resolve,500));return ok({access_token:'fixture',refresh_token:'fixture',expires_in:7200})

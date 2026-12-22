@@ -39,8 +39,8 @@ export async function authorizePage(data: Record<string, unknown>, id: string, c
   const code = field(data.page_code)
   const url = new URL(field(data.authorize_page_url) ?? '')
   await allowedUrl(url)
-  if (!code || url.searchParams.has('page_code') || decodeURIComponent(url.href).includes(code))
-    throw new AppError('upstream')
+  if (!code) throw new AppError('upstream')
+  // Quark's link already carries its page code. The approval page needs it, so keep the link as sent.
   const q = url.searchParams
   q.set('client_id', clientId)
   q.set('scope', 'clouddrive.base clouddrive.netdisk')
