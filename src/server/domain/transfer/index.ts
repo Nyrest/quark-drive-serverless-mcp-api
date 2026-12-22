@@ -124,8 +124,8 @@ export const operations: OperationDef[] = [
     ...meta(
       'create_upload',
       '/uploads',
-      'Prepare a file or create a directory after approval. To upload a file, run the upload command of the local script instead (see quark_guide). Without a destination Quark chooses the folder. Name checks cannot prevent races',
-      '经确认后准备上传文件或创建目录。未指定目标时由夸克选择目录。重名检查无法避免并发冲突',
+      'Prepare a file or create a directory after approval. To upload a file, run the upload command of the local script instead (see quark_guide). Ask which folder to use and pass parentFid. Quark usually refuses files without one. Name checks cannot prevent races',
+      '经确认后准备上传文件或创建目录。请先询问目标文件夹并填写 parentFid，未填写时夸克通常会拒绝。重名检查无法避免并发冲突',
     ),
     skill: ['upload.start'],
     commit: (input) => (input.directory ? 'remote' : 'local'),

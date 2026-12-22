@@ -281,7 +281,24 @@ export async function pre(ctx: OpContext, input: z.output<typeof preInput>) {
       ),
     )
     const secrets = [input.code1, input.code2, input.seed1, input.seed2, c.reservation]
-    const data = upstream(outcome, uploadData(reply, secrets))
+    let accepted: unknown
+    try {
+      accepted = uploadData(reply, secrets)
+    } catch (error) {
+      // Quark keeps default folders only for the agents it lists. Ask, never pick root.
+      if (
+        !r.parentFid &&
+        error instanceof AppError &&
+        /upload dir blank/i.test(error.options.upstream?.message ?? '')
+      ) {
+        r.status = 'failed'
+        r.errorCode = 'destination_required'
+        await save()
+        throw new AppError('destination_required')
+      }
+      throw error
+    }
+    const data = upstream(outcome, accepted)
     if (data.finish && data.fid)
       return {
         record: await complete(ctx, job, data.fid, true, safeNotice(reply.body, secrets)),

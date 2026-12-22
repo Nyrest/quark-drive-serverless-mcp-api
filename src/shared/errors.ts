@@ -9,6 +9,11 @@ export const errors = {
     'The connected Quark account changed.',
     'Reconnect the original Quark account to continue this job, or remove the record.',
   ],
+  destination_required: [
+    409,
+    'Choose a destination folder.',
+    'Quark has no default upload folder for this service. Ask which folder to use, then upload again with its ID (--parent-fid). Use 0 only if the user chooses the top level.',
+  ],
   upload_challenge_expired: [409, 'Upload challenge expired.', 'Request a new upload challenge.'],
   invalid_input: [400, 'Check the request fields.', 'Correct the input and try again.'],
   unauthorized: [

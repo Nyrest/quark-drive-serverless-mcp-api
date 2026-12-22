@@ -144,6 +144,19 @@ test.each([0, 10485760, P, 104857601])(
     await expect(pre(ctx, proof)).rejects.toMatchObject({ code: 'upload_challenge_expired' })
   },
 )
+test('an upload Quark cannot place asks for a folder instead of choosing one', async () => {
+  const { ctx, create, prepare } = fake(3)
+  const proof = await create()
+  const refused = response(null, 14001)
+  refused.body.error_info = '参数错误: [upload dir blank]'
+  prepare.mockResolvedValueOnce(refused)
+  await expect(pre(ctx, proof)).rejects.toMatchObject({ code: 'destination_required' })
+  expect(prepare).toHaveBeenCalledOnce()
+  expect(await get(ctx, proof.id)).toMatchObject({
+    status: 'failed',
+    errorCode: 'destination_required',
+  })
+})
 test('challenge and records reject a different job, generation or principal', async () => {
   const { ctx, create, prepare } = fake(3)
   const a = await create(),
