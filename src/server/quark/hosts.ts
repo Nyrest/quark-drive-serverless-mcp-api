@@ -3,7 +3,12 @@ export type FetcherFn = (url: URL, init: RequestInit) => Promise<Response>
 export function quarkHost(host: string) {
   return host === 'quark.cn' || host.endsWith('.quark.cn')
 }
-export async function allowedUrl(url: URL, db?: D1Database) {
+// Quark keeps large uploads in its own Aliyun OSS buckets. These requests carry only a
+// signature for one part. Downloads carry account headers, so they never use this rule.
+export function uploadHost(host: string) {
+  return /^ccp-[a-z0-9-]+-\d+\.oss-[a-z0-9-]+\.aliyuncs\.com$/.test(host)
+}
+export async function allowedUrl(url: URL, db?: D1Database, upload = false) {
   const host = url.hostname
   if (
     url.protocol === 'https:' &&
@@ -16,6 +21,7 @@ export async function allowedUrl(url: URL, db?: D1Database) {
   ) {
     if (
       quarkHost(host) ||
+      (upload && uploadHost(host)) ||
       (await db?.prepare('SELECT host FROM approved_hosts WHERE host=?').bind(host).first())
     )
       return
@@ -27,10 +33,11 @@ export async function restrictedFetch(
   init: RequestInit = {},
   db?: D1Database,
   send: FetcherFn = fetch,
+  upload = false,
 ) {
   const headers = new Headers(init.headers)
   for (let hop = 0; hop <= 4; hop++) {
-    await allowedUrl(url, db)
+    await allowedUrl(url, db, upload)
     const response = await send(url, { ...init, headers: new Headers(headers), redirect: 'manual' })
     if (![301, 302, 303, 307, 308].includes(response.status)) return response
     await response.body?.cancel()

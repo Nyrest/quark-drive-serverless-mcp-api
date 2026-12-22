@@ -259,6 +259,9 @@ class Client:
             err.setdefault('recovery', 'Reconnect the original Quark account for this job. 请重新连接此任务原来的夸克账号。')
         if reply.status == 401:
             err['recovery'] = 'Run connect again and pass the new code to quark_transfers_change pair_script, or replace the personal token. 请重新运行 connect 并配对，或更换个人令牌。'
+        if err.get('code') == 'storage_host_unapproved' and re.fullmatch(r'[a-z0-9.-]{1,253}', str(err.get('message'))):
+            # The message is the bare host name. The owner needs it to review the address.
+            err['recovery'] = f"Ask the owner to review {err['message']} under Advanced in the dashboard. 请让管理员在高级设置中核对此存储地址。"
         upstream = err.get('upstream') or {}
         raise Error(err.get('code', 'http_error'), reply.status,
                     **{k: err[k] for k in ('notice', 'preview', 'recovery', 'requestId', 'existing') if k in err},

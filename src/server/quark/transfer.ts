@@ -75,14 +75,14 @@ export function expiry(url: URL) {
   }
   return null
 }
-async function storage(db: D1Database, value: string) {
+async function storage(db: D1Database, value: string, upload = false) {
   let url: URL
   try {
     url = new URL(value)
   } catch {
     throw unexpected(['url'])
   }
-  await allowedUrl(url, db)
+  await allowedUrl(url, db, upload)
   return url
 }
 export async function grants(
@@ -112,7 +112,7 @@ export async function grants(
     const item = form ? urls[0] : urls.find((u) => u.part_number === n)
     if (!item || (item.part_number !== undefined && item.part_number !== n))
       throw new AppError('upstream')
-    const url = await storage(ctx.db, item.upload_url)
+    const url = await storage(ctx.db, item.upload_url, true)
     const h = new Headers(common)
     h.set('Authorization', item.signature_info.signature)
     result.push({
@@ -150,6 +150,8 @@ export async function putPart(ctx: OpContext, g: Grant) {
       signal: ctx.signal,
     },
     ctx.db,
+    undefined,
+    true,
   )
   await response.body?.cancel()
   const etag = response.headers.get('etag')

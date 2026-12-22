@@ -144,6 +144,22 @@ test.each([0, 10485760, P, 104857601])(
     await expect(pre(ctx, proof)).rejects.toMatchObject({ code: 'upload_challenge_expired' })
   },
 )
+test('only uploads may use the Aliyun buckets that belong to Quark', async () => {
+  const bucket = new URL('https://ccp-sz3-sz-1500000000.oss-cn-shenzhen.aliyuncs.com/part')
+  await expect(allowedUrl(bucket, env.DB, true)).resolves.toBeUndefined()
+  await expect(allowedUrl(bucket, env.DB)).rejects.toMatchObject({
+    code: 'storage_host_unapproved',
+  })
+  for (const host of [
+    'other.oss-cn-shenzhen.aliyuncs.com',
+    'ccp-sz3-sz-1500000000.oss-cn-shenzhen.aliyuncs.com.example.org',
+    'ccp-sz3-sz-1500000000.example.aliyuncs.com',
+    'a.ccp-sz3-sz-1500000000.oss-cn-shenzhen.aliyuncs.com',
+  ])
+    await expect(allowedUrl(new URL('https://' + host), env.DB, true)).rejects.toMatchObject({
+      code: 'storage_host_unapproved',
+    })
+})
 test('an upload Quark cannot place asks for a folder instead of choosing one', async () => {
   const { ctx, create, prepare } = fake(3)
   const proof = await create()
