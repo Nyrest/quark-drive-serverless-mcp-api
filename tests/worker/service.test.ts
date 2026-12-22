@@ -8,8 +8,9 @@ import {
 import { test, expect, beforeAll } from 'vitest'
 import { z } from 'zod'
 import { sha256, seal } from '../../src/server/crypto'
-import { defineOperation, execute } from '../../src/server/registry'
+import { defineOperation, execute, operations } from '../../src/server/registry'
 import { context } from '../../src/server/registry/context'
+import { wireInput } from '../../src/server/registry/operation'
 import { confirmations } from '../../src/server/registry/confirmations'
 import type { Principal } from '../../src/server/registry/principal'
 declare global {
@@ -124,6 +125,19 @@ test.each(['2025-11-25', '2026-07-28'])('MCP %s lists and runs account.status', 
     arguments: { request: { action: 'status' } },
   })
   expect(result.structuredContent).toMatchObject({ data: { phase: 'disconnected' } })
+})
+test('published tool patterns avoid syntax that Python clients reject', () => {
+  const patterns: string[] = []
+  const walk = (value: unknown) => {
+    if (!value || typeof value !== 'object') return
+    for (const [key, item] of Object.entries(value)) {
+      if (key === 'pattern' && typeof item === 'string') patterns.push(item)
+      else walk(item)
+    }
+  }
+  for (const op of operations) walk(z.toJSONSchema(wireInput(op), { io: 'input' }))
+  expect(patterns.length).toBeGreaterThan(0)
+  expect(patterns.filter((pattern) => /\\p\{/i.test(pattern))).toEqual([])
 })
 test('confirmation binds principal, operation and canonical input, expires, and cannot race', async () => {
   let clock = 0

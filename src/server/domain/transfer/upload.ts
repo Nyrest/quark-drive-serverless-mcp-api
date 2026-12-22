@@ -36,7 +36,9 @@ export const createInput = z.strictObject({
     .string()
     .min(1)
     .max(512)
-    .regex(/^(?!\.{1,2}$)[^/\\\p{Cc}]+$/u),
+    .regex(/^(?!\.{1,2}$)[^/\\]+$/u)
+    // Not in the pattern: clients that compile published schemas in Python reject \p{}.
+    .refine((name) => !/\p{Cc}/u.test(name)),
   size: bytes,
   mime: z
     .string()
