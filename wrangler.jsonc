@@ -1,0 +1,28 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "quark-drive",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "secrets": { "required": ["BETTER_AUTH_SECRET"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "quark-drive",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "ACCOUNT", "class_name": "AccountObject" },
+      { "name": "JOBS", "class_name": "JobObject" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AccountObject", "JobObject"] }],
+  "assets": { "binding": "ASSETS" },
+  "triggers": { "crons": ["0 19 * * *"] },
+  "observability": { "enabled": false }
+}

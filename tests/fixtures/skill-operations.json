@@ -1,0 +1,932 @@
+{
+  "common": {
+    "--verbose": "display only",
+    "--session-input": "telemetry",
+    "--raw-query": "telemetry",
+    "--session-id": "telemetry",
+    "--skill-updated": "display only"
+  },
+  "operations": [
+    {
+      "id": "auth.login",
+      "cli": "login",
+      "operation": "account.connect",
+      "options": {
+        "--token": "dashboard only"
+      },
+      "input": {},
+      "defaults": {},
+      "limits": {}
+    },
+    {
+      "id": "auth.unauthorize",
+      "cli": "unauthorize",
+      "operation": "account.unbind_guide",
+      "options": {},
+      "input": {},
+      "defaults": {},
+      "limits": {}
+    },
+    {
+      "id": "auth.logout",
+      "cli": "logout",
+      "operation": "account.decommission",
+      "options": {},
+      "input": {
+        "generation": 1
+      },
+      "defaults": {},
+      "limits": {}
+    },
+    {
+      "id": "account.info",
+      "cli": "get-user-info",
+      "operation": "account.info",
+      "options": {},
+      "input": {},
+      "defaults": {},
+      "limits": {}
+    },
+    {
+      "id": "account.subscribeVip",
+      "cli": "subscribe-vip",
+      "operation": "account.upgrade_link",
+      "options": {},
+      "input": {},
+      "defaults": {},
+      "limits": {}
+    },
+    {
+      "id": "auth.resolveAgent",
+      "cli": "resolve-agent",
+      "operation": "account.status",
+      "options": {},
+      "input": {},
+      "defaults": {},
+      "limits": {}
+    },
+    {
+      "id": "files.list",
+      "cli": "browse",
+      "operation": "files.list",
+      "options": {
+        "--parent-fid": "parentFid",
+        "--page-size": "pageSize",
+        "--all": "all",
+        "--task-dir": "Python local"
+      },
+      "input": {},
+      "defaults": {
+        "parentFid": "0",
+        "pageSize": 100,
+        "all": false
+      },
+      "limits": {
+        "pageSize": {
+          "min": 1,
+          "max": 100
+        }
+      },
+      "variants": [
+        {
+          "parentFid": "folder",
+          "pageSize": 9,
+          "all": true
+        }
+      ],
+      "localDefaults": {
+        "taskDir": null
+      }
+    },
+    {
+      "id": "files.search",
+      "cli": "search",
+      "operation": "files.search",
+      "options": {
+        "--keyword": "keyword",
+        "--size": "size",
+        "--search-type": "searchType",
+        "--parent-fid": "parentFid",
+        "--stdout-only": "quiet"
+      },
+      "input": {
+        "keyword": "demo"
+      },
+      "defaults": {
+        "size": 100,
+        "searchType": "mix",
+        "parentFid": null,
+        "quiet": false,
+        "all": false
+      },
+      "limits": {
+        "keyword": {
+          "minLength": 1,
+          "documentedMax": 50
+        },
+        "size": {
+          "min": 1,
+          "max": 100
+        },
+        "searchType": {
+          "values": ["mix", "video", "album", "doc", "audio", "dir", "package", "other", "app"]
+        }
+      },
+      "variants": [
+        {
+          "all": true,
+          "searchType": "doc",
+          "parentFid": "folder",
+          "size": 7,
+          "minBytes": 12,
+          "maxBytes": 35,
+          "quiet": true
+        }
+      ]
+    },
+    {
+      "id": "files.create_folder",
+      "cli": "create-folder",
+      "operation": "files.create_folders",
+      "options": {
+        "--dir-path": "paths",
+        "--parent-fid": "parentFid"
+      },
+      "input": {
+        "paths": ["a/b"]
+      },
+      "defaults": {
+        "parentFid": null
+      },
+      "limits": {
+        "paths": {
+          "minItems": 1
+        }
+      },
+      "variants": [
+        {
+          "paths": ["c", "d"],
+          "parentFid": "folder"
+        }
+      ]
+    },
+    {
+      "id": "files.move",
+      "cli": "move",
+      "operation": "files.move",
+      "options": {
+        "fids...": "fids",
+        "--target-fid": "targetFid"
+      },
+      "input": {
+        "fids": ["one"],
+        "targetFid": "folder"
+      },
+      "defaults": {},
+      "limits": {
+        "fids": {
+          "minItems": 1,
+          "maxItems": 100
+        },
+        "targetFid": {
+          "minLength": 1
+        }
+      },
+      "variants": [
+        {
+          "fids": ["one", "two"]
+        }
+      ]
+    },
+    {
+      "id": "files.rename",
+      "cli": "rename",
+      "operation": "rename.preview",
+      "options": {
+        "--items-file": "items",
+        "--batch-id": "batchId"
+      },
+      "input": {
+        "items": [
+          {
+            "fid": "one",
+            "old_name": "a",
+            "new_name": "b"
+          }
+        ]
+      },
+      "defaults": {
+        "batchId": null
+      },
+      "limits": {
+        "items": {
+          "minItems": 1,
+          "batchSize": 5000,
+          "maxName": 255
+        },
+        "batchId": {
+          "hex": 16
+        }
+      },
+      "variants": [
+        {
+          "batchId": "1234567890abcdef",
+          "rule": "title"
+        }
+      ],
+      "continuations": ["rename.submit", "rename.correct"],
+      "continuationInput": {
+        "batchId": "1234567890abcdef",
+        "planId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "id": "files.rename_revert",
+      "cli": "rename-revert",
+      "operation": "rename.revert",
+      "options": {
+        "--batch-id": "batchId",
+        "--record-file": "replaced by a durable id"
+      },
+      "input": {
+        "batchId": "1234567890abcdef"
+      },
+      "defaults": {},
+      "limits": {
+        "batchId": {
+          "hex": 16
+        }
+      }
+    },
+    {
+      "id": "files.organize.init",
+      "cli": "file-organize init",
+      "operation": "organize.init",
+      "options": {
+        "--base-dir": "replaced by a durable id"
+      },
+      "input": {},
+      "defaults": {},
+      "limits": {},
+      "localDefaults": {
+        "baseDir": "."
+      }
+    },
+    {
+      "id": "files.organize.check",
+      "cli": "file-organize check",
+      "operation": "organize.check",
+      "options": {
+        "--task-dir": "taskId",
+        "--proposal-file": "candidateIds"
+      },
+      "input": {
+        "taskId": "00000000-0000-4000-8000-000000000001"
+      },
+      "defaults": {
+        "candidateIds": null
+      },
+      "limits": {
+        "candidateIds": {
+          "minItems": 1
+        }
+      },
+      "variants": [
+        {
+          "candidateIds": ["archive", "travel"]
+        }
+      ]
+    },
+    {
+      "id": "files.organize.apply",
+      "cli": "file-organize apply",
+      "operation": "organize.apply",
+      "options": {
+        "--task-dir": "taskId",
+        "--proposal-file": "candidateId",
+        "--digest": "digest",
+        "--resume": "replaced by a durable id"
+      },
+      "input": {
+        "taskId": "00000000-0000-4000-8000-000000000001",
+        "candidateId": "archive",
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "defaults": {},
+      "limits": {
+        "candidateId": {
+          "minLength": 1
+        },
+        "digest": {
+          "hex": 64
+        }
+      },
+      "localDefaults": {
+        "resume": false
+      }
+    },
+    {
+      "id": "files.organize.undo",
+      "cli": "file-organize undo",
+      "operation": "organize.undo",
+      "options": {
+        "--task-dir": "taskId",
+        "--resume": "replaced by a durable id"
+      },
+      "input": {
+        "taskId": "00000000-0000-4000-8000-000000000001"
+      },
+      "defaults": {},
+      "limits": {},
+      "localDefaults": {
+        "resume": false
+      }
+    },
+    {
+      "id": "files.album.organize",
+      "cli": "organize",
+      "operation": "album.start",
+      "options": {
+        "--query": "query"
+      },
+      "input": {
+        "query": "Group travel photos"
+      },
+      "defaults": {},
+      "limits": {
+        "query": {
+          "minLength": 1
+        }
+      }
+    },
+    {
+      "id": "files.album.copy",
+      "cli": "organize-copy",
+      "operation": "album.confirm",
+      "options": {
+        "--task-id": "jobId"
+      },
+      "input": {
+        "jobId": "00000000-0000-4000-8000-000000000001",
+        "mode": "copy"
+      },
+      "defaults": {},
+      "limits": {
+        "mode": {
+          "values": ["copy"]
+        }
+      }
+    },
+    {
+      "id": "files.album.move",
+      "cli": "organize-move",
+      "operation": "album.confirm",
+      "options": {
+        "--task-id": "jobId"
+      },
+      "input": {
+        "jobId": "00000000-0000-4000-8000-000000000001",
+        "mode": "move"
+      },
+      "defaults": {},
+      "limits": {
+        "mode": {
+          "values": ["move"]
+        }
+      }
+    },
+    {
+      "id": "upload.start",
+      "cli": "upload",
+      "operation": "transfer.create_upload",
+      "options": {
+        "[paths...]": "Python local",
+        "--file-path": "Python local",
+        "--parent-fid": "parentFid"
+      },
+      "input": {
+        "name": "demo",
+        "size": 0
+      },
+      "defaults": {
+        "parentFid": null
+      },
+      "limits": {},
+      "variants": [
+        {
+          "size": 1024,
+          "policy": "skip",
+          "parentFid": "folder"
+        }
+      ]
+    },
+    {
+      "id": "upload.list",
+      "cli": "upload list",
+      "operation": "transfer.list",
+      "options": {
+        "--state": "state"
+      },
+      "input": {},
+      "defaults": {
+        "state": null
+      },
+      "limits": {
+        "state": {
+          "values": [
+            "pending",
+            "hashing",
+            "uploading",
+            "paused",
+            "success",
+            "failed",
+            "cancelled",
+            "post_hashing"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "state": "pending",
+          "limit": 4,
+          "direction": "upload"
+        }
+      ]
+    },
+    {
+      "id": "upload.resume",
+      "cli": "upload resume",
+      "operation": "transfer.resume",
+      "options": {
+        "--record-id": "id",
+        "--file-path": "Python local"
+      },
+      "input": {
+        "id": "00000000-0000-4000-8000-000000000001"
+      },
+      "defaults": {},
+      "limits": {}
+    },
+    {
+      "id": "upload.delete",
+      "cli": "upload delete",
+      "operation": "transfer.delete_record",
+      "options": {
+        "--record-id": "id"
+      },
+      "input": {
+        "id": "00000000-0000-4000-8000-000000000001"
+      },
+      "defaults": {},
+      "limits": {}
+    },
+    {
+      "id": "download.start",
+      "cli": "download",
+      "operation": "transfer.create_download",
+      "options": {
+        "--output-dir": "Python local",
+        "--fid": "fid",
+        "--overwrite": "Python local"
+      },
+      "input": {
+        "fid": "one"
+      },
+      "defaults": {},
+      "limits": {
+        "fid": {
+          "minLength": 1
+        }
+      },
+      "localDefaults": {
+        "outputDir": "./downloads",
+        "overwrite": false
+      }
+    },
+    {
+      "id": "download.list",
+      "cli": "download list",
+      "operation": "transfer.list",
+      "options": {
+        "--state": "state"
+      },
+      "input": {},
+      "defaults": {
+        "state": null
+      },
+      "limits": {
+        "state": {
+          "values": ["pending", "downloading", "paused", "completed", "failed", "cancelled"]
+        }
+      },
+      "variants": [
+        {
+          "state": "pending",
+          "limit": 4,
+          "direction": "download"
+        }
+      ]
+    },
+    {
+      "id": "download.resume",
+      "cli": "download resume",
+      "operation": "transfer.resume",
+      "options": {
+        "--record-id": "id",
+        "--output-dir": "Python local"
+      },
+      "input": {
+        "id": "00000000-0000-4000-8000-000000000001"
+      },
+      "defaults": {},
+      "limits": {},
+      "localDefaults": {
+        "outputDir": "./downloads"
+      }
+    },
+    {
+      "id": "download.delete",
+      "cli": "download delete",
+      "operation": "transfer.delete_record",
+      "options": {
+        "--record-id": "id"
+      },
+      "input": {
+        "id": "00000000-0000-4000-8000-000000000001"
+      },
+      "defaults": {},
+      "limits": {}
+    },
+    {
+      "id": "read.start",
+      "cli": "read-file",
+      "operation": "transfer.create_download",
+      "options": {
+        "[fids...]": "Python local",
+        "--fid": "fid",
+        "--overwrite": "Python local"
+      },
+      "input": {
+        "fid": "one"
+      },
+      "defaults": {},
+      "limits": {
+        "fid": {
+          "minLength": 1
+        }
+      },
+      "localDefaults": {
+        "overwrite": false
+      }
+    },
+    {
+      "id": "read.list",
+      "cli": "read-file list",
+      "operation": "transfer.list",
+      "options": {
+        "--state": "state"
+      },
+      "input": {},
+      "defaults": {
+        "state": null
+      },
+      "limits": {
+        "state": {
+          "values": ["pending", "downloading", "paused", "completed", "failed", "cancelled"]
+        }
+      },
+      "variants": [
+        {
+          "state": "pending",
+          "limit": 4,
+          "direction": "download"
+        }
+      ]
+    },
+    {
+      "id": "read.resume",
+      "cli": "read-file resume",
+      "operation": "transfer.resume",
+      "options": {
+        "--record-id": "id"
+      },
+      "input": {
+        "id": "00000000-0000-4000-8000-000000000001"
+      },
+      "defaults": {},
+      "limits": {}
+    },
+    {
+      "id": "read.delete",
+      "cli": "read-file delete",
+      "operation": "transfer.delete_record",
+      "options": {
+        "--record-id": "id"
+      },
+      "input": {
+        "id": "00000000-0000-4000-8000-000000000001"
+      },
+      "defaults": {},
+      "limits": {}
+    },
+    {
+      "id": "share.create",
+      "cli": "share",
+      "operation": "share.create",
+      "options": {
+        "[fids...]": "fids",
+        "--title": "title",
+        "--url-type": "access",
+        "--expired-type": "expiry"
+      },
+      "input": {
+        "fids": ["one", "two"]
+      },
+      "defaults": {
+        "title": null,
+        "access": null,
+        "expiry": null
+      },
+      "limits": {
+        "fids": {
+          "minItems": 1
+        },
+        "access": {
+          "values": ["public", "passcode"]
+        },
+        "expiry": {
+          "values": ["permanent", "1d", "7d", "30d", "60d", "100d", "180d"]
+        }
+      },
+      "variants": [
+        {
+          "title": "Travel",
+          "access": "passcode",
+          "expiry": "7d"
+        }
+      ]
+    },
+    {
+      "id": "share.detail",
+      "cli": "share-detail",
+      "operation": "share.detail",
+      "options": {
+        "--url": "url",
+        "--passcode": "passcode",
+        "--page": "page",
+        "--size": "size",
+        "--pdir-fid": "pdirFid"
+      },
+      "input": {
+        "url": "https://pan.quark.cn/s/demo"
+      },
+      "defaults": {
+        "passcode": null,
+        "page": 1,
+        "size": 50
+      },
+      "limits": {
+        "page": {
+          "min": 1
+        },
+        "size": {
+          "min": 1
+        }
+      },
+      "variants": [
+        {
+          "page": 2,
+          "size": 7,
+          "pdirFid": "folder",
+          "passcode": "sample"
+        }
+      ],
+      "effectiveDefaults": {
+        "pdirFid": "0"
+      }
+    },
+    {
+      "id": "share.search",
+      "cli": "share-search",
+      "operation": "share.search",
+      "options": {
+        "--url": "url",
+        "--keyword": "keyword",
+        "--page": "page",
+        "--size": "size"
+      },
+      "input": {
+        "url": "https://pan.quark.cn/s/demo",
+        "keyword": "demo"
+      },
+      "defaults": {
+        "page": 1,
+        "size": 50
+      },
+      "limits": {
+        "page": {
+          "min": 1
+        },
+        "size": {
+          "min": 1
+        },
+        "keyword": {
+          "minLength": 1
+        }
+      },
+      "variants": [
+        {
+          "page": 2,
+          "size": 7
+        }
+      ]
+    },
+    {
+      "id": "share.update_list",
+      "cli": "get-share-update-list",
+      "operation": "share.updates",
+      "options": {
+        "--page": "page",
+        "--size": "size"
+      },
+      "input": {},
+      "defaults": {
+        "page": 1,
+        "size": 50
+      },
+      "limits": {
+        "page": {
+          "min": 1
+        },
+        "size": {
+          "min": 1,
+          "max": 50
+        }
+      },
+      "variants": [
+        {
+          "page": 2,
+          "size": 7
+        }
+      ]
+    },
+    {
+      "id": "share.update_files",
+      "cli": "get-share-update-files",
+      "operation": "share.update_files",
+      "options": {
+        "--url": "url",
+        "--page": "page"
+      },
+      "input": {
+        "url": "https://pan.quark.cn/s/demo"
+      },
+      "defaults": {
+        "page": 1
+      },
+      "limits": {
+        "page": {
+          "min": 1
+        }
+      },
+      "variants": [
+        {
+          "page": 2
+        }
+      ]
+    },
+    {
+      "id": "share.saved_dir",
+      "cli": "get-share-saved-dir",
+      "operation": "share.saved_dir",
+      "options": {
+        "--url": "url"
+      },
+      "input": {
+        "url": "https://pan.quark.cn/s/demo"
+      },
+      "defaults": {},
+      "limits": {
+        "url": {
+          "minLength": 1
+        }
+      }
+    },
+    {
+      "id": "share.save",
+      "cli": "saveas",
+      "operation": "share.save",
+      "options": {
+        "--url": "url",
+        "--save-all": "saveAll",
+        "--fid-list": "fids",
+        "--to-pdir-path": "toPdirPath",
+        "--to-pdir-fid": "toPdirFid",
+        "--passcode": "passcode"
+      },
+      "input": {
+        "url": "https://pan.quark.cn/s/demo"
+      },
+      "defaults": {
+        "fids": null,
+        "toPdirPath": null,
+        "toPdirFid": null,
+        "passcode": null
+      },
+      "limits": {
+        "fids": {
+          "minItems": 1
+        }
+      },
+      "variants": [
+        {
+          "saveAll": true,
+          "toPdirPath": "/archive"
+        },
+        {
+          "fids": ["one", "two"],
+          "toPdirFid": "folder",
+          "passcode": "sample"
+        }
+      ],
+      "effectiveDefaults": {
+        "saveAll": true
+      }
+    },
+    {
+      "id": "share.save_updates",
+      "cli": "saveas-update",
+      "operation": "share.save_update",
+      "options": {
+        "--url": "url"
+      },
+      "input": {
+        "url": "https://pan.quark.cn/s/demo"
+      },
+      "defaults": {},
+      "limits": {
+        "url": {
+          "minLength": 1
+        }
+      }
+    },
+    {
+      "id": "assistant.summary",
+      "cli": "summary",
+      "operation": "assistant.ask",
+      "options": {
+        "--query": "query",
+        "--fid-list": "fids"
+      },
+      "input": {
+        "intent": "summary",
+        "query": "review",
+        "fids": ["one"]
+      },
+      "defaults": {},
+      "limits": {
+        "query": {
+          "minLength": 1
+        },
+        "fids": {
+          "minItems": 1,
+          "maxItems": 100
+        }
+      },
+      "variants": [
+        {
+          "fids": ["one", "two"]
+        }
+      ]
+    },
+    {
+      "id": "assistant.qa",
+      "cli": "qa",
+      "operation": "assistant.ask",
+      "options": {
+        "--query": "query",
+        "--fid-list": "fids"
+      },
+      "input": {
+        "intent": "qa",
+        "query": "review",
+        "fids": ["one"]
+      },
+      "defaults": {},
+      "limits": {
+        "query": {
+          "minLength": 1
+        },
+        "fids": {
+          "minItems": 1,
+          "maxItems": 100
+        }
+      },
+      "variants": [
+        {
+          "fids": ["one", "two"]
+        }
+      ]
+    }
+  ]
+}

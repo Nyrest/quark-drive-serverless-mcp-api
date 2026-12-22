@@ -1,0 +1,23 @@
+export default {
+  showQr: 'Show QR code',
+  trouble: 'Having trouble?',
+  seconds: '{seconds} seconds elapsed',
+  title: 'Connect Quark Drive',
+  link: 'Get link',
+  approve: 'Approve in Quark',
+  finish: 'Finish',
+  requesting: 'Getting your link…',
+  waiting: 'Waiting for you to approve in Quark',
+  exchanging: 'Approved. Finishing the connection…',
+  expired: 'The link expired. Get a new link to continue.',
+  failed: 'Quark couldn’t finish the connection (error {code}). Get a new link and try again.',
+  'new': 'Get a new link',
+  open: 'Open Quark',
+  manual: 'Enter a code instead',
+  code: 'Authorization code',
+  scan: 'Scan this QR code with your phone, or open Quark to approve access.',
+  qr: 'Scan to approve access in Quark',
+  idle: 'Not started',
+  session:
+    'Check the browser where you started connecting, or wait for the link to expire and try again.',
+}

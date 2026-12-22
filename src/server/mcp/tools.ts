@@ -1,0 +1,105 @@
+import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
+import { z } from 'zod'
+import { AppError, asAppError } from '../../shared/errors'
+import { operations, execute, type OpContext, type OperationDef } from '../registry'
+import { wireInput, wireOutput } from '../registry/operation'
+import { allows } from '../registry/principal'
+import { bundled } from '../quark/bundled.server'
+import { skillsExtension } from './skills'
+function guard(value: unknown) {
+  if (Array.isArray(value) && value.length > 100) throw new AppError('too_large')
+  if (
+    typeof value === 'string' &&
+    (/(?:qdm_|bearer |https?:\/\/\S+\?[^\s]*(?:signature|token|auth_key|expires)=)/i.test(value) ||
+      value.includes(bundled.signKey) ||
+      value.includes(bundled.clientId))
+  )
+    throw new AppError('internal')
+  if (value && typeof value === 'object')
+    for (const [k, v] of Object.entries(value)) {
+      if (/token|cookie|authorization|sign_?key|signed_?url/i.test(k))
+        throw new AppError('internal')
+      guard(v)
+    }
+}
+function safeText(value: unknown) {
+  guard(value)
+  const text = JSON.stringify(value)
+  if (new TextEncoder().encode(text).length > 65536) throw new AppError('too_large')
+  return text
+}
+export function registerTools(server: McpServer, ctx: OpContext) {
+  const groups = new Map<string, Map<string, OperationDef>>()
+  for (const op of operations) {
+    if (!('tool' in op.mcp) || !allows(ctx.principal, op)) continue
+    const { tool, action } = op.mcp
+    if (!groups.has(tool)) groups.set(tool, new Map())
+    groups.get(tool)?.set(action, op)
+  }
+  for (const [name, group] of groups) {
+    const ops = [...group.values()]
+    const choices = [...group].map(([action, op]) =>
+      wireInput(op).safeExtend({ action: z.literal(action) }),
+    )
+    const inputSchema = z.object({
+      request: z.discriminatedUnion('action', [choices[0], ...choices.slice(1)]),
+    })
+    const outputs = ops.map(wireOutput)
+    const outputSchema = outputs.length === 1 ? outputs[0] : z.union(outputs)
+    const description = ops
+      .map(
+        (o) =>
+          o.description +
+          (o.confirm === 'token'
+            ? ' Show the summary and wait for explicit approval.'
+            : o.confirm
+              ? ' If confirmation is required or changed, show the latest summary and wait for explicit approval.'
+              : ''),
+      )
+      .join(' ')
+    server.registerTool(
+      name,
+      {
+        description,
+        inputSchema,
+        outputSchema,
+        annotations: {
+          readOnlyHint: ops.every((o) => o.effect === 'read'),
+          destructiveHint: ops.some((o) => o.effect === 'destructive'),
+          idempotentHint: ops.every((o) => o.idempotent),
+          openWorldHint: true,
+        },
+      },
+      async ({ request }) => {
+        try {
+          const { action, ...fields } = request
+          const op = group.get(String(action))
+          if (!op) throw new AppError('forbidden')
+          const result = await execute(op, ctx, fields)
+          return {
+            content: [{ type: 'text' as const, text: safeText(result) }],
+            structuredContent: { ...result },
+          }
+        } catch (error) {
+          let text: string
+          try {
+            text = safeText(asAppError(error).body(ctx.requestId))
+          } catch {
+            text = JSON.stringify(new AppError('internal').body(ctx.requestId))
+          }
+          return { isError: true, content: [{ type: 'text' as const, text }] }
+        }
+      },
+    )
+  }
+}
+export function mcp(request: Request, ctx: OpContext) {
+  return createMcpHandler(() => {
+    const server = new McpServer(
+      { name: 'quark-drive', version: '0.1.0' },
+      { extensions: [skillsExtension()] },
+    )
+    registerTools(server, ctx)
+    return server
+  }).fetch(request)
+}

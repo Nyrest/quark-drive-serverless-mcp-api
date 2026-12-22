@@ -1,0 +1,1 @@
+export default { notFound: '找不到此页面' }
