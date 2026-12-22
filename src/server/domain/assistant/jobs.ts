@@ -1,4 +1,4 @@
-﻿import type { JobHandler } from '../../durable/jobs'
+import type { JobHandler } from '../../durable/jobs'
 import { assistantApi, type Ask, type Answer } from '../../quark/assistant'
 import { beforeDispatch, finalise, type Finalising, clean, terminal } from '../share/results'
 import { safeNotice } from '../../quark/envelope'
@@ -138,7 +138,13 @@ export const jobs: JobHandler[] = [
         )
           return end({ ...base, outcome: 'failed', code: -1503 })
         if (data.finish_reason !== 'STOP')
-          return end({ ...base, raw: data, outcome: 'failed', code: immediate ? -1610 : -1505 })
+          return end({
+            ...base,
+            message: base.title || base.message,
+            raw: data,
+            outcome: 'failed',
+            code: immediate ? -1610 : -1505,
+          })
         if (typeof data.text_block?.text !== 'string')
           return end({ ...base, outcome: 'failed', code: -1503 })
         return end({ ...base, outcome: 'completed', answer: data.text_block })
