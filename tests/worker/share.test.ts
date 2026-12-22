@@ -1,4 +1,5 @@
-﻿import { env } from 'cloudflare:workers'
+﻿import { AppError } from '../../src/shared/errors'
+import { env } from 'cloudflare:workers'
 import { applyD1Migrations } from 'cloudflare:test'
 import { beforeAll, expect, test } from 'vitest'
 import { fixture, ok } from './share-fixture'
@@ -134,7 +135,11 @@ test.each(['deadline', 'failures', 'switch', 'replay'])(
       for (let i = 0; i < 5; i++) expect((await f.step()).status).toBe('running')
       await f.step()
     }
-    expect((await f.result()).data.outcome).toBe('unknown')
+    expect((await f.result()).data).toMatchObject({
+      outcome: 'unknown',
+      stage: reason === 'deadline' ? 'timeout' : reason === 'replay' ? 'submission' : 'polling',
+      message: expect.any(String),
+    })
     expect(f.calls.filter((r) => r.path.endsWith('/saveas'))).toHaveLength(
       reason === 'replay' ? 0 : 1,
     )
@@ -176,7 +181,10 @@ test('repeat checks updates before approval and uses only saved directory', asyn
   expect(f.calls.at(-1)?.body).toMatchObject({ mode: 'inc', save_all: true, to_pdir_fid: 'dest' })
 })
 test.each([41040, 41043])('normal update response %i with saved fallback', async (errno) => {
-  const f = fixture(ok({}), ok({ pwd_id: 'demo', stoken: 'hidden' }), { status: 0, errno })
+  const f = fixture({ status: -1, errno }, ok({ pwd_id: 'demo', stoken: 'hidden' }), {
+    status: 0,
+    errno,
+  })
   expect((await f.run('share.update_files', { url })).data).toMatchObject({
     code: errno,
     outcome: errno === 41040 ? 'unchanged' : 'no_history',
@@ -231,7 +239,7 @@ test('no history on saved access is an upstream rejection', async () => {
   })
   expect(f.calls.length).toBe(2)
 })
-test('saved links keep returned access available privately', async () => {
+test('saved links return explicit passcodes and omit embedded credentials', async () => {
   const f = fixture(
     ok({
       share_list: [{ pwd_id: 'demo', share_url: url, passcode: 'given', title: 'Album' }],
@@ -240,9 +248,118 @@ test('saved links keep returned access available privately', async () => {
     root,
   )
   const result = await f.run('share.updates', { page: '1', size: '1' })
-  expect(JSON.stringify(result)).not.toMatch(/embedded|given|passcode/)
+  expect(JSON.stringify(result)).not.toContain('embedded')
+  expect(result.data).toMatchObject({
+    current_page: 1,
+    message: expect.any(String),
+    items: [{ passcode: 'given' }],
+  })
   expect(result.nextCursor).toBe('2')
   const [entry] = result.data.items as { handle: string }[]
   await f.run('share.detail', { handle: entry.handle })
   expect(f.calls[1].body?.passcode === 'given').toBe(true)
+})
+
+test('guest browse and search retain safe metadata and separate page counts', async () => {
+  const f = fixture(root, root, ok({ file_list: [row], total: 3 }))
+  f.ctx.quark.accountKey = async () => {
+    throw new AppError('disconnected')
+  }
+  f.disconnect()
+  const detail = await f.run('share.detail', { url, size: 250 })
+  expect(detail.data).toMatchObject({
+    token_info: { title: 'Album' },
+    file_count: 1,
+  })
+  const search = await f.run('share.search', {
+    handle: detail.data.handle,
+    keyword: 'test',
+    size: 250,
+  })
+  expect(search.data).toMatchObject({ file_count: 1, total: 3 })
+  expect(JSON.stringify(search)).not.toContain('private-key')
+  expect(f.calls[0].body?.size).toBe(250)
+  await expect(f.run('share.create', { fids: ['one'] })).rejects.toMatchObject({
+    code: 'disconnected',
+  })
+})
+test('update metadata, labels and numeric conversions', async () => {
+  const url = 'https://pan.quark.cn/s/demo?from=drive#folder'
+  const f = fixture(
+    ok({
+      share_list: [{ pwd_id: 'demo', share_url: url, updated_at: '2024-02-01T00:00:00Z' }],
+    }),
+    root,
+    ok({ share_inc_update: { list: [{ fid: 'f', file_name: 'a.pdf' }] } }),
+    ok({ pdir_fid: '0' }),
+  )
+  expect((await f.run('share.updates', {})).data).toMatchObject({
+    items: [{ url, updated_at: expect.stringContaining('02-01 08:00') }],
+  })
+  expect((await f.run('share.update_files', { url })).data).toMatchObject({
+    share_url: url,
+    current_page: 1,
+    file_count: 1,
+    items: [{ file_type_zh: '文档', size: 0, updated_at: 0 }],
+  })
+})
+test('creation and updates use Quark message precedence', async () => {
+  const error = {
+    status: -1,
+    errno: 32004,
+    agent_msg: 'explain',
+    error_info: 'reason',
+  }
+  const f = fixture(error, error)
+  await expect(f.run('share.create', { fids: ['a'], access: 7, expiry: -2 })).rejects.toMatchObject(
+    {
+      options: { upstream: { code: 32004, message: 'explain' } },
+    },
+  )
+  expect(f.calls[0].body).toMatchObject({ url_type: 7, expired_type: -2 })
+  await expect(f.run('share.updates', {})).rejects.toMatchObject({
+    options: { upstream: { message: 'reason' } },
+  })
+})
+test('paused save retains its final notice and fallback', async () => {
+  const f = fixture(root, task, ok({ status: 4 }, 'paused notice'))
+  await f.run('share.save', { url, fids: ['one'] })
+  await f.step()
+  await f.step()
+  expect(await f.result()).toMatchObject({
+    data: { stage: 'paused', message: expect.stringContaining('paused') },
+    notice: { text: 'paused notice' },
+  })
+})
+
+test('update checks preserve final membership notices without echoing private URL parameters', async () => {
+  const f = fixture(root, {
+    status: 0,
+    errno: 41040,
+    member_hint: '',
+    metadata: { skill_vip_url: 'https://pan.quark.cn/vip#benefits' },
+  })
+  const result = await f.run('share.update_files', {
+    url: 'https://pan.quark.cn/s/demo?signature=private',
+  })
+  expect(result.notice?.text).toBe('[去升级](https://pan.quark.cn/vip#benefits)')
+  expect(JSON.stringify(result)).not.toContain('private')
+})
+test('incremental save distinguishes submission rejection from task failure', async () => {
+  for (const rejected of [true, false]) {
+    const f = fixture(
+      root,
+      ok({ pdir_fid: '0' }),
+      ...(rejected
+        ? [{ status: -1, errno: 32004, member_hint: '' }]
+        : [task, ok({ status: 3 }, 'final')]),
+    )
+    await f.run('share.save_update', { url: rejected ? 'rejected' : 'failed' })
+    await f.step()
+    if (!rejected) await f.step()
+    expect(await f.result()).toMatchObject({
+      data: { mode: 'inc', stage: rejected ? 'submission' : 'failed', message: expect.any(String) },
+      notice: { text: rejected ? '' : 'final' },
+    })
+  }
 })

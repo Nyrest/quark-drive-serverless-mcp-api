@@ -154,8 +154,14 @@ test.each([1, 2])('seek every tied job once with page size %i', async (limit) =>
   }
   expect(all.map((row) => row.id[0])).toEqual(['c', 'b', 'a'])
 })
+const moves = (f: ReturnType<typeof files>) =>
+  f.sent.filter((s) => s.path === '/open/v1/file/move').length
 test('accepted move resumes polling the saved task and never repeats the move', async () => {
-  const f = files(ok({ task_id: 'accepted' }), ok({ status: 2 }))
+  const f = files(
+    ok({ fid: 'folder', filename: 'folder', full_path: [] }),
+    ok({ task_id: 'accepted' }),
+    ok({ status: 2 }),
+  )
   f.ctx.idempotencyKey = crypto.randomUUID()
   const start = f.ctx.jobs.start
   f.ctx.jobs.start = async () => {
@@ -168,7 +174,7 @@ test('accepted move resumes polling the saved task and never repeats the move', 
   const retry = await move()
   expect(retry.data).toMatchObject({ taskId: 'accepted', jobId: failed.options.existing.id })
   expect(await move()).toEqual(retry)
-  expect(f.sent.length).toBe(1)
+  expect(moves(f)).toBe(1)
   expect((await f.step()).status).toBe('completed')
 })
 test('a lost move reply is never retried', async () => {
@@ -177,5 +183,5 @@ test('a lost move reply is never retried', async () => {
   const move = () => f.call('files.move', { fids: ['one'], targetFid: 'folder' })
   await expect(move()).rejects.toThrow()
   await expect(move()).rejects.toMatchObject({ code: 'conflict' })
-  expect(f.sent.length).toBe(1)
+  expect(moves(f)).toBe(1)
 })

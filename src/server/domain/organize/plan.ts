@@ -4,7 +4,7 @@ import { canonical, sha256 } from '../../crypto'
 import { identity, nonempty, object, strictPath } from '../files/rows'
 import type { Row } from '../../quark/files'
 import type { QuarkGateway } from '../../quark/gateway'
-import { info, business } from '../../quark/organize'
+import { info, details, diagnostic, business } from '../../quark/organize'
 
 const text = z.string().min(1)
 const name = text.refine((v) => v.length <= 255 && !/[\\:<>|*?,/%]/.test(v))
@@ -37,7 +37,15 @@ export const plan = z.object({
 })
 export type Plan = z.infer<typeof plan>
 export type Folder = z.infer<typeof folder>
+export const diagnostics = {
+  source: z.string().optional(),
+  api_path: z.string().optional(),
+  req_id: z.string().optional(),
+  msg: z.string().optional(),
+  hint: z.string().optional(),
+}
 export const issue = z.object({
+  ...diagnostics,
   field: z.string(),
   code: z.union([z.string(), z.number()]),
   expected_path: z.string().optional(),
@@ -52,11 +60,22 @@ export function validate(raw: unknown): { value?: Plan; errors: Issue[] } {
       errors: parsed.error.issues.map((e) => ({
         field: e.path.join('.') || 'proposal',
         code: e.code,
+        source: 'local',
+        hint: 'Check this field against the version 4 proposal format. 请按第 4 版方案格式核对此字段。',
       })),
     }
   const p = parsed.data,
     errors: Issue[] = []
-  const fail = (field: string, code: string) => errors.push({ field, code })
+  const fail = (field: string, code: string) =>
+    errors.push({
+      field,
+      code,
+      source: 'local',
+      hint:
+        code === 'REQUIRED'
+          ? 'Supply both target_root and target_path for a named target. 请同时填写指定目标的编号和路径。'
+          : 'Correct this field and check the proposal again. 请修正该字段后重新检查方案。',
+    })
   const ids = new Set(p.new_folders.map((f) => f.plan_id)),
     seen = new Set<string>(),
     paths = new Set<string>(),
@@ -114,7 +133,13 @@ export async function scope(p: Plan, q: QuarkGateway, account: string): Promise<
   const cache = new Map<string, Row>()
   let field = ''
   function fail(code: string | number, extra: Partial<Issue> = {}): never {
-    throw { field, code, ...extra }
+    const hint =
+      code === 'SCOPE_PATH_MISMATCH'
+        ? 'Verify the requested path and folder ID. 请核对用户指定的路径和目录编号。'
+        : code === 'TARGET_OUT_OF_SCOPE'
+          ? 'Choose the target root or one of its descendants. 请使用目标目录或其子目录。'
+          : 'Check the folder with file info before proceeding. 请先查询并核实目录信息。'
+    throw { field, code, source: 'local', ...extra, hint: extra.hint ?? hint }
   }
   async function get(fid: string) {
     const id = identity(fid),
@@ -122,7 +147,7 @@ export async function scope(p: Plan, q: QuarkGateway, account: string): Promise<
     if (cached) return cached
     const res = await info(q, account, fid),
       code = business(res)
-    if (code !== 0) fail(code ?? 'RESPONSE_INVALID')
+    if (code !== 0) fail(code ?? 'RESPONSE_INVALID', details(res, '/open/v1/file/info'))
     const data = res.data
     if (!object(data)) fail('RESPONSE_INVALID')
     if (data.file_type !== undefined && data.file_type !== '0') fail('NOT_DIRECTORY')
@@ -136,7 +161,12 @@ export async function scope(p: Plan, q: QuarkGateway, account: string): Promise<
   }
   async function path(fid: string, expected_path: string) {
     const actual_path = fid === '0' ? '/' : strictPath(fid, await get(fid))
-    if (actual_path !== expected_path) fail('SCOPE_PATH_MISMATCH', { actual_path, expected_path })
+    if (actual_path !== expected_path)
+      fail('SCOPE_PATH_MISMATCH', {
+        actual_path: diagnostic(actual_path),
+        expected_path,
+        msg: 'The declared path differs from Quark’s path. 声明路径与夸克返回的路径不一致。',
+      })
   }
   async function inside(fid: string, root: string) {
     if (root === '0') {
@@ -182,7 +212,15 @@ export async function scope(p: Plan, q: QuarkGateway, account: string): Promise<
       )
     )
       throw e
-    return [issue.safeParse(e).data ?? { field, code: 'FILE_INFO_FAILED' }]
+    return [
+      issue.safeParse(e).data ?? {
+        field,
+        code: e instanceof AppError ? (e.options.upstream?.code ?? e.code) : 'FILE_INFO_FAILED',
+        source: 'local',
+        api_path: '/open/v1/file/info',
+        msg: e instanceof AppError ? diagnostic(e.options.upstream?.message) : undefined,
+      },
+    ]
   }
 }
 

@@ -12,7 +12,7 @@ import { examples } from './examples'
 
 extendZodWithOpenApi(z)
 
-const message = z.object({
+const baseMessage = z.object({
   code: z.string(),
   message: z.string(),
   recovery: z.string(),
@@ -46,6 +46,18 @@ const range = { 'Content-Range': { ...header, required: true } }
 export function openapi(locale = 'en') {
   const zh = locale === 'zh'
   const t = (en: string, cn: string) => (zh ? cn : en)
+  const message = baseMessage.extend({
+    issues: z
+      .array(z.object({ path: z.string().max(160), message: z.string().max(200) }))
+      .max(20)
+      .optional()
+      .describe(
+        t(
+          'Invalid fields, with dot-separated paths and zero-based indexes.',
+          '有误的字段。路径用点分隔，序号从 0 开始。',
+        ),
+      ),
+  })
   const samples = examples(zh)
   const reg = new OpenAPIRegistry()
   reg.registerComponent('securitySchemes', 'personal', { type: 'http', scheme: 'bearer' })
@@ -203,7 +215,14 @@ export function openapi(locale = 'en') {
   }
   const doc = new OpenApiGeneratorV31(reg.definitions).generateDocument({
     openapi: '3.1.0',
-    info: { title: t('Quark Drive', '夸克网盘'), version: '1' },
+    info: {
+      title: t('Quark Drive', '夸克网盘'),
+      version: '1',
+      description: t(
+        'Quark errors include the upstream code and a safe explanation. Membership notices include the upgrade link in the text when available. Skip empty notices.',
+        '夸克返回的错误包含错误码和脱敏后的说明。如有升级链接，会员提示正文已包含该链接。请跳过空提示。',
+      ),
+    },
     servers: [{ url: '/' }],
     security: [{ personal: [] }],
   })

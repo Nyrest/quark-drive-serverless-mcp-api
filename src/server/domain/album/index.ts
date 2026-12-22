@@ -5,7 +5,10 @@ import { cliOptions } from '../files'
 import { mode, status, storage, unknown, type Album } from './state'
 
 const write = { scope: 'ai', effect: 'write', idempotent: false } as const
-const jobId = z.uuid()
+const jobId = z.preprocess(
+  (value) => value ?? '',
+  z.uuid('Use the jobId from album.start. 请使用相册整理返回的任务编号。'),
+)
 export const operations = [
   defineOperation({
     ...write,
@@ -21,7 +24,17 @@ export const operations = [
     mcp: { tool: 'quark_album', action: 'start' },
     skill: ['files.album.organize'],
     skillOptions: cliOptions,
-    input: z.strictObject({ query: z.string().min(1) }),
+    input: z.strictObject({
+      query: z.preprocess(
+        (value) => value ?? '',
+        z
+          .string()
+          .regex(
+            /\S/,
+            'Describe the photos or videos and grouping. 请填写照片或视频范围及分类要求。',
+          ),
+      ),
+    }),
     output: status,
     async run(ctx, { query }) {
       const id = crypto.randomUUID(),
@@ -112,7 +125,13 @@ export const operations = [
         (!repair && a.data.status !== 'confirmation_required') ||
         (await ctx.jobs.get(jobId)).status !== 'paused'
       )
-        throw new AppError('conflict')
+        throw new AppError(
+          'conflict',
+          'This album job is not awaiting a choice. 该任务当前无需选择整理方式。',
+          {
+            recovery: 'Check album.status for the current step. 请查看相册任务进度。',
+          },
+        )
       if (!repair) {
         a.data = { jobId, mode, task_id: a.data.task_id, status: 'running' }
         await store.save(a)

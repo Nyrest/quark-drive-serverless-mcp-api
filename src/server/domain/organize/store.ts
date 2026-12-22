@@ -9,7 +9,14 @@ import { digest, validate } from './plan'
 import type { Entry, Failure, Phase, output } from './journal'
 import type { z } from 'zod'
 
-type Candidate = { id: string; snapshot: string; digest: string; checked?: boolean }
+export const offline = 'unbound-draft'
+type Candidate = {
+  offline?: boolean
+  id: string
+  snapshot: string
+  digest: string
+  checked?: boolean
+}
 export interface Task {
   candidates: Candidate[]
   approval?: { candidateId: string; digest: string; by: string; at: number }
@@ -44,11 +51,21 @@ export function storage(env: Env, p: Principal, taskId: string, account: string)
         .bind(principal, taskId)
         .first<{ revision: number; record: string; account_key: string }>()
       if (!row) throw new AppError('not_found')
-      if (row.account_key !== account) throw new AppError('account_changed')
+      const attaching = row.account_key === offline && account !== offline
+      if (!attaching && row.account_key !== account) throw new AppError('account_changed')
       revision = row.revision
       const task: Task = JSON.parse(
-        await unseal(secret, 'organize-task', aad(revision), row.record),
+        await unseal(
+          secret,
+          'organize-task',
+          `${JSON.stringify([principal, row.account_key, taskId])}:${revision}`,
+          row.record,
+        ),
       )
+      if (attaching) {
+        if (task.phase || task.approval) throw new AppError('conflict')
+        for (const c of task.candidates) c.offline = true
+      }
       return task
     },
     async journal(task?: Task): Promise<Entry[]> {
@@ -96,9 +113,10 @@ export function storage(env: Env, p: Principal, taskId: string, account: string)
         revision
           ? db
               .prepare(
-                `UPDATE organize_tasks SET revision=revision+1,state=?,digest=?,record=? WHERE id=? AND principal=? AND revision=?${ready}`,
+                `UPDATE organize_tasks SET revision=revision+1,account_key=?,state=?,digest=?,record=? WHERE id=? AND principal=? AND revision=?${ready}`,
               )
               .bind(
+                account,
                 task.status,
                 task.approval?.digest ?? null,
                 record,
@@ -148,7 +166,11 @@ export function storage(env: Env, p: Principal, taskId: string, account: string)
       wal.push(...append)
     },
     async candidate(c: Candidate) {
-      const raw = await readSnapshot<unknown>(env, binding, c.snapshot)
+      const raw = await readSnapshot<unknown>(
+        env,
+        c.offline ? JSON.stringify([principal, offline, taskId]) : binding,
+        c.snapshot,
+      )
       if ((await digest(raw)) !== c.digest) throw new AppError('conflict')
       return validate(raw)
     },

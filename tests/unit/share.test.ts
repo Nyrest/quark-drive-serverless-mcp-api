@@ -1,6 +1,6 @@
 ﻿import { expect, test } from 'vitest'
 import { parseShare } from '../../src/server/domain/share/handles'
-import { shareApi } from '../../src/server/quark/share'
+import { guestRead, shareApi } from '../../src/server/quark/share'
 import { request } from '../../src/server/quark/client'
 import type { QuarkGateway, RequestSpec } from '../../src/server/quark/gateway'
 import { fakeQuark, dummy } from '../fixtures/fake-quark'
@@ -91,4 +91,14 @@ test('AI field pagination preserves verbatim Markdown at Unicode and field bound
     }
     expect({ body, reason }).toEqual({ body: text, reason: 'more' })
   }
+})
+
+test('guest identity is limited to remapped reads', async () => {
+  const fake = fakeQuark(Response.json({ status: 200, code: 0, data: {} }))
+  await guestRead({ method: 'POST', path: '/open/v1/share/detail' }, 'device', fake.send)
+  expect(fake.calls[0].url.searchParams.get('access_token')).toBe('guest_placeholder')
+  expect(() =>
+    guestRead({ method: 'POST', path: '/open/v1/share/saveas' }, 'device', fake.send),
+  ).toThrow()
+  expect(fake.calls).toHaveLength(1)
 })

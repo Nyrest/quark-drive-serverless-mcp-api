@@ -145,7 +145,7 @@ test('scope caches fingerprints, exact paths, verifies ancestors and fails close
     [{ filename: 'b' }, 'SCOPE_PATH_MISMATCH'],
   ] as const) {
     row = { parent_fid: 'top', filename: 'a', full_path: [{ file_name: 'top' }], ...patch }
-    expect(await scope(p, q, 'key')).toMatchObject([{ code }])
+    expect(await scope(p, q, 'key')).toMatchObject([{ code,source:'local',hint:expect.any(String) }])
   }
 })
 test('folder prefix and item batches, preview pages and exact replay', () => {

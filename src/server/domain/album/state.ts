@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { AppError, type Notice } from '../../../shared/errors'
+import { clean } from '../share/results'
 import { safeNotice } from '../../quark/envelope'
 import { seal, unseal } from '../../crypto'
 import type { Env } from '../../env'
@@ -127,6 +128,8 @@ export function action(a: Album, now: number): Action | undefined {
     if (!a.deadline || now >= a.deadline) {
       a.data.status = 'timeout'
       a.data.code = -1604
+      a.data.reason = 'Album processing timed out after 15 minutes. 相册整理等待已超过 15 分钟。'
+      a.data.recovery = 'Check the album in Quark. 请在夸克查看相册。'
       return
     }
     return { kind: 'poll', task_id, cursor: a.cursor }
@@ -143,7 +146,14 @@ export function update(a: Album, act: Action, res: Envelope<Row>, now: number) {
     d.status = 'failed'
     d.code = act.kind === 'start' ? -1602 : act.kind === 'confirm' ? -1608 : -1603
     d.errno = res.errno
-    d.title = res.agent_msg || res.error_info
+    d.title = clean(res.agent_msg || res.error_info)
+    d.reason =
+      act.kind === 'start'
+        ? 'Album request failed. 相册整理提交失败。'
+        : act.kind === 'poll'
+          ? 'Album progress unavailable. 无法查询相册进度。'
+          : 'Album confirmation failed. 相册整理确认失败。'
+    d.recovery = 'Check the album and task status in Quark. 请在夸克检查相册和任务状态。'
     return
   }
   if (act.kind === 'start') {
@@ -152,7 +162,7 @@ export function update(a: Album, act: Action, res: Envelope<Row>, now: number) {
     if (r.finish === 1 && r.finish_reason !== 'STOP') {
       d.status = 'failed'
       d.code = -1611
-      if (nonempty(r.title)) d.title = r.title
+      if (nonempty(r.title)) d.title = clean(r.title)
       if (nonempty(r.finish_reason)) d.finish_reason = r.finish_reason
     } else if (!d.task_id) unknown(a)
     else {
@@ -167,7 +177,7 @@ export function update(a: Album, act: Action, res: Envelope<Row>, now: number) {
     const last = events.at(-1)?.msg_time
     if (typeof last === 'number' && last > a.cursor) a.cursor = last + 1
     d.progress = events
-      .map((e) => e?.content)
+      .map((e) => clean(e?.content))
       .filter(nonempty)
       .slice(-100)
     if (r.finish !== 1) {
@@ -176,7 +186,7 @@ export function update(a: Album, act: Action, res: Envelope<Row>, now: number) {
     }
     if (nonempty(r.finish_reason)) d.finish_reason = r.finish_reason
     if (r.finish_reason !== 'STOP') {
-      if (nonempty(r.title)) d.title = r.title
+      if (nonempty(r.title)) d.title = clean(r.title)
       if (r.finish_reason === 'CONFIRM') {
         a.notice = undefined
         d.status = 'confirmation_required'

@@ -28,7 +28,8 @@ test('the complete authorization page preserves fragment and device, rejects ins
   ])
     await expect(page(url)).rejects.toThrow()
   const result = new URL(
-    (await page('https://pan.quark.cn/?device_id=present&other=test&page_code=hidden-code#/login')).url,
+    (await page('https://pan.quark.cn/?device_id=present&other=test&page_code=hidden-code#/login'))
+      .url,
   )
   expect(result.hash).toBe('#/login')
   expect(Object.fromEntries(result.searchParams)).toMatchObject({
@@ -107,3 +108,27 @@ test('account reads use one identity, project safe fields and refresh the member
     options: { upstream: { code: -2302 } },
   })
 })
+
+test.each(['membership', 'profile', 'upgrade'] as const)(
+  'specific fallback for a failed %s read',
+  async (kind) => {
+    const gateway = {
+      accountKey: async () => 'fixture',
+      async request<T>(spec: RequestSpec) {
+        const skip = kind === 'profile' && spec.path.endsWith('get_vip_info')
+        return {
+          accepted: false,
+          authError: false,
+          httpStatus: 200,
+          body: { status: skip ? 0 : -1, data: {} as T, errno: 42, error_info: 'token=private' },
+        }
+      },
+    }
+    await expect(
+      kind === 'upgrade' ? upgradeLink(gateway) : accountInfo(gateway),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(kind),
+      options: { upstream: { code: 42 }, recovery: expect.any(String) },
+    })
+  },
+)

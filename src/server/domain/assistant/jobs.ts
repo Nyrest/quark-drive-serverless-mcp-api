@@ -20,6 +20,7 @@ export interface Result {
   code?: number
   upstreamCode?: number
   message?: string
+  recovery?: string
   finishReason?: string
   title?: string
   answer?: Answer['text_block']
@@ -50,7 +51,34 @@ export const jobs: JobHandler[] = [
         }
       }
       async function end(result: Omit<Result, 'attempts'>) {
-        const value = { attempts: s.attempts, ...result }
+        const pending = result.finishReason === 'FILE_UNDERSTANDING_NOT_FINISHED'
+        const advice = pending
+          ? 'Quark is analysing your files. Try again in about 24 hours. 夸克正在分析文件，请约 24 小时后再问。'
+          : result.outcome === 'timeout'
+            ? 'The 5-minute wait ended. Choose a narrower folder before asking again. 等待已超过 5 分钟，请缩小文件夹范围后再问。'
+            : result.outcome === 'unknown'
+              ? 'Check the task in Quark before asking again. 请先在夸克查看任务。'
+              : result.outcome === 'failed'
+                ? 'Review the selected files and question. 请核对所选文件和问题。'
+                : undefined
+        const fallback =
+          pending || result.outcome === 'timeout'
+            ? advice
+            : result.code === -1503
+              ? 'No answer text returned. 未返回回答正文。'
+              : result.code === -1501
+                ? 'Could not start the assistant. 无法启动助手。'
+                : result.code === -1502
+                  ? 'Could not read the answer. 无法查询回答。'
+                  : result.outcome === 'failed'
+                    ? 'Analysis stopped. 分析中止。'
+                    : undefined
+        const value = {
+          attempts: s.attempts,
+          ...result,
+          message: result.message || fallback,
+          ...(advice && { recovery: advice }),
+        }
         return finalise(ctx, finished(value).state, finished, value)
       }
       if (s.finalising) return finalise(ctx, s, finished)
@@ -103,7 +131,12 @@ export const jobs: JobHandler[] = [
       if (body.status !== 0 || !data || !taskId)
         return end({ ...base, raw: data, outcome: 'failed', code })
       if (data.finish === 1) {
-        if (!immediate && !data.text_block) return end({ ...base, outcome: 'failed', code: -1503 })
+        if (
+          !immediate &&
+          !data.text_block &&
+          data.finish_reason !== 'FILE_UNDERSTANDING_NOT_FINISHED'
+        )
+          return end({ ...base, outcome: 'failed', code: -1503 })
         if (data.finish_reason !== 'STOP')
           return end({ ...base, raw: data, outcome: 'failed', code: immediate ? -1610 : -1505 })
         if (typeof data.text_block?.text !== 'string')

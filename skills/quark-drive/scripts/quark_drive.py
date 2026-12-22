@@ -16,6 +16,8 @@ import uuid
 
 from quark_http import (Client, Error, atomic, clean, config_path, pair, paired_path, require,
                         segment)
+from quark_plan import check_plan, rename_errors
+from quark_agent import detect_agent
 from quark_transfer import Job, outcome, state_path
 
 
@@ -36,22 +38,34 @@ def arguments():
     listing = commands.add_parser('list')
     listing.add_argument('--direction', choices=['upload', 'download'])
     listing.add_argument('--state', type=str.lower)
-    commands.add_parser('delete-record').add_argument('job')
+    delete = commands.add_parser('delete-record')
     up = commands.add_parser('upload')
-    up.add_argument('paths', nargs='+')
+    up.add_argument('paths', nargs='*')
+    up.add_argument('--file-path', action='append', default=[])
     up.add_argument('--parent-fid')
     up.add_argument('--policy', choices=['ask', 'skip', 'keep_both'])
     down = commands.add_parser('download')
-    down.add_argument('fids', nargs='+')
+    down.add_argument('fids', nargs='*')
+    down.add_argument('--fid', action='append', default=[])
     resume = commands.add_parser('resume')
-    resume.add_argument('job')
-    resume.add_argument('--file')
+    for p in (resume, delete):
+        p.add_argument('job', nargs='?')
+        p.add_argument('--record-id')
+    resume.add_argument('--file', '--file-path')
     for p in (down, resume):
-        p.add_argument('--output', default='downloads' if p is down else None)
+        p.add_argument('--output', '--output-dir', default='downloads' if p is down else None)
         p.add_argument('--overwrite', action='store_true')
     for p in (up, down, resume):
         p.add_argument('--workers', type=int, choices=range(1, 9), default=4)
+    commands.add_parser('init').add_argument('--base-dir', type=Path, default=Path.cwd())
+    check = commands.add_parser('check')
+    check.add_argument('--proposal', '--proposal-file', action='append', required=True)
+    check.add_argument('--task-dir', type=Path)
     find = commands.add_parser('find')
+    find.add_argument('--page-size', type=int, choices=range(1, 101))
+    mode = find.add_mutually_exclusive_group()
+    mode.add_argument('--all', action='store_true')
+    mode.add_argument('--single-page', action='store_true')
     find.add_argument('--keyword')
     find.add_argument('--parent-fid')
     find.add_argument('--search-type')
@@ -67,7 +81,18 @@ def arguments():
     call.add_argument('operation')
     call.add_argument('--input', metavar='JSON_FILE_OR_DASH')
     call.add_argument('--key')
-    return parser.parse_args()
+    a = parser.parse_args()
+    if a.cmd in ('resume', 'delete-record'):
+        require(not (a.job and a.record_id and a.job != a.record_id))
+        a.job = a.job or a.record_id
+        require(a.job, 'missing_record_id')
+    if a.cmd == 'upload':
+        a.paths.extend(a.file_path)
+        require(a.paths, 'missing_upload_path')
+    if a.cmd == 'download':
+        a.fids.extend(a.fid)
+        require(a.fids and all(a.fids), 'missing_fid')
+    return a
 
 
 def read(path):
@@ -85,7 +110,7 @@ def paths(pattern):
     path = Path(pattern).expanduser()
     def walk(root, parts):
         if link(root):
-            return
+            raise Error('symlink', path=str(root))
         if not parts:
             yield root.absolute()
             return
@@ -94,8 +119,10 @@ def paths(pattern):
             if rest:
                 yield from walk(root, rest)
             for child in root.iterdir():
-                if link(child) or child.name.startswith('.'):
+                if child.name.startswith('.'):
                     continue
+                if link(child):
+                    raise Error('symlink', path=str(child))
                 if not rest:
                     yield child.absolute()
                 if child.is_dir():
@@ -108,7 +135,7 @@ def paths(pattern):
                     yield from walk(child, rest)
         else:
             child = root / first
-            if child.exists() and (not rest or child.is_dir()):
+            if (child.exists() or child.is_symlink()) and (not rest or child.is_dir()):
                 yield from walk(child, rest)
 
     yield from walk(Path(path.anchor or '.'), list(path.parts[bool(path.anchor):]))
@@ -204,36 +231,70 @@ def download(job, workers, resuming=False):
     return result
 
 
+def upload_paths(c, patterns):
+    # Snapshot the tree before creating a remote folder or file.
+    entries = {}
+    c.inputs = {}
+    def inspect(path, parent):
+        if link(path):
+            raise Error('symlink', path=str(path))
+        path = path.resolve()
+        if path in entries:
+            return
+        if path == c.home or c.home in path.parents or path in (config_path().resolve(), paired_path().resolve()):
+            raise Error('private_file', path=str(path))
+        if not (path.is_dir() or path.is_file()):
+            raise Error('regular_files_only', path=str(path))
+        entries[path] = (parent, path.is_dir(), path.stat())
+        if path.is_dir():
+            for child in path.iterdir():
+                inspect(child, path)
+    for pattern in patterns:
+        try:
+            matches = list(paths(pattern)) if pattern else []
+        except OSError:
+            raise Error('upload_io', path=pattern) from None
+        if not matches:
+            raise Error('no_matches', path=pattern)
+        for path in matches:
+            try:
+                inspect(path, None)
+            except OSError as exc:
+                raise Error('upload_io', path=exc.filename or str(path)) from None
+            _, directory, st = entries[path.resolve()]
+            c.inputs[path.resolve()] = 0 if directory else st.st_size
+    return entries
+
+
 def transfer(c, args, emit):
     if args.cmd == 'download':
         for fid in dict.fromkeys(args.fids):
+            r = None
             try:
                 r, job = create(c, 'download', {'fid': fid}, directory=args.output,
                                 overwrite=args.overwrite)
-                emit(download(job, args.workers) if job else dict(jobId=r['id'], status=r['status']))
+                emit(download(job, args.workers) if job else outcome(r))
             except Error as e:
-                emit(dict(fid=fid, error=e.code, **e.details))
+                emit(dict(outcome(r) if r else {}, fid=fid, error=e.code, **e.details))
             except OSError:
-                emit(dict(fid=fid, error='io'))
+                emit(dict(outcome(r) if r else {}, fid=fid, error='download_io', **Error('download_io').details))
         return
-    seen = set()
-    def visit(path, parent=None):
-        if link(path):
-            return
-        path = path.resolve()
-        if path in seen:
-            return
-        seen.add(path)
-        directory = path.is_dir()
+    entries = upload_paths(c, args.paths)
+    agent = detect_agent()
+    parents = {}
+    c.batch = dict(done=0, total=sum(st.st_size for _, directory, st in entries.values() if not directory))
+    for path, (folder, directory, st) in entries.items():
+        parent = parents.get(folder)
+        size = 0 if directory else st.st_size
+        base = dict(name=path.name, size=size, directory=directory)
+        if folder and not parent:
+            emit(dict(base, status='skipped'))
+            continue
         job_id = None
         try:
-            require(directory or path.is_file(), 'regular_files_only')
-            require(path != c.home and c.home not in path.parents and
-                    path not in (config_path().resolve(), paired_path().resolve()),
-                    'private_file')
-            st = path.stat()
-            fields = dict(name=path.name, size=0 if directory else st.st_size,
-                          mtimeMs=st.st_mtime_ns // 1000000, directory=directory)
+            fields = dict(base, mtimeMs=st.st_mtime_ns // 1000000)
+            if agent and not directory:
+                fields['agentId'] = agent
             if parent:
                 fields['parentId'] = parent
             elif args.parent_fid:
@@ -242,24 +303,16 @@ def transfer(c, args, emit):
                 fields['policy'] = args.policy
             r, job = create(c, 'upload', fields, str(path))
             job_id = r['id']
-            if job:
-                emit(job.run_upload(args.workers))
-            else:
-                emit(outcome(r))
-                if directory and r['status'] == 'success':
-                    for child in path.iterdir():
-                        visit(child, job_id)
+            row = job.run_upload(args.workers) if job else outcome(r)
+            if path in c.inputs:
+                row['inputName'] = path.name
+            emit(row)
+            if directory and r['status'] == 'success':
+                parents[path] = job_id
         except Error as e:
-            emit(dict(name=path.name, jobId=job_id, error=e.code, **e.details))
+            emit(dict(base, jobId=job_id, error=e.code, **e.details))
         except OSError:
-            emit(dict(name=path.name, jobId=job_id, error='io'))
-    for pattern in args.paths:
-        found = False
-        for path in paths(pattern):
-            found = True
-            visit(path)
-        if not found:
-            emit(dict(error='no_matches'))
+            emit(dict(base, jobId=job_id, error='upload_io', **Error('upload_io').details))
 
 
 def resume(c, a):
@@ -278,16 +331,21 @@ def resume(c, a):
     else:
         r = c.api('/transfers/' + local.stem)['data']
     if r['directory'] or r['status'] in ('success', 'skipped', 'cancelled', 'completed'):
-        return outcome(r)
+        row = outcome(r)
+        if r['direction'] == 'download' and data.get('path'):
+            row.update(path=data['path'], filePath=data['path'])
+        return row
     if r['direction'] == 'upload':
         if not state_path(c, r['id']).exists():
-            if not a.file or Path(a.file).name != r['name'] or r.get('attempt'):
-                raise Error('original_checkpoint_required', recovery='Restore the original checkpoint with its digests. 请恢复包含文件摘要的原始断点。')
+            require(a.file, 'provide_file')
+            require(Path(a.file).name == r.get('sourceName', r['name']), 'source_changed')
+            if r.get('attempt'):
+                require(r.get('mtimeMs') is not None, 'original_checkpoint_required')
         if job and a.file:
             job.relink(a.file)
         return (job or Job(c, r, a.file)).run_upload(a.workers, True)
     if job and a.output is not None:
-        job.check_directory(a.output)
+        job.check_directory(a.output, a.overwrite)
     return download(job or Job(c, r, directory=a.output, overwrite=a.overwrite), a.workers, True)
 
 
@@ -304,54 +362,86 @@ def run(c, a, emit):
             version = items.get('schema_version')
             require(type(version) is int and version == 1)
             items = items.get('items')
-        require(isinstance(items, list) and items)
-        fields = ('fid', 'old_name', 'new_name')
-        for item in items:
-            require(isinstance(item, dict) and all(isinstance(item.get(k), str) and item[k] for k in fields))
-        items = [{k: item[k] for k in fields} for item in items]
+        errors = rename_errors(items, a.batch_id)
+        if errors:
+            result = dict(result_status='NEEDS_REWORK', error_count=len(errors), errors=errors)
+            emit(result)
+            return dict(result, errors=errors[:20])
+        fields = ('fid', 'old_name', 'new_name', 'parent_fid', 'skip')
+        items = [{k: item[k] for k in fields if k in item} for item in items]
         if a.approve:
             preview = read(a.approve)
             require(items == preview['items'] and preview['origin'] == c.origin)
             p = preview['preview']
-            require(not a.batch_id or a.batch_id == p['batchId'])
+            require(a.batch_id is None or a.batch_id.lower() == p['batchId'].lower())
             op = 'rename.' + p['action']
             return c.call(op, dict(batchId=p['batchId'], planId=p['planId'],
                                    confirmationId=p['confirmation']['confirmationId']),
                           p['planId'])['data']
-        data = c.api('/rename/preview', dict(items=items, batchId=a.batch_id or os.urandom(8).hex()))['data']
+        data = c.api('/rename/preview', dict(items=items, batchId=os.urandom(8).hex() if a.batch_id is None else a.batch_id.lower()))['data']
+        if data.get('result_status') == 'NEEDS_REWORK':
+            emit(data)
+            return dict(data, errors=data['errors'][:20])
         emit(dict(origin=c.origin, preview=data, items=items))
         return {k: v for k, v in data.items() if k not in ('confirmation', 'planId')}
     if a.cmd == 'delete-record':
-        return c.api('/transfers/' + segment(a.job), method='DELETE')['data']
+        local = state_path(c, a.job)
+        result = c.api('/transfers/' + segment(a.job), method='DELETE')['data']
+        if result.get('deleted'):
+            result.setdefault('recordId', a.job)
+            for path in c.home.glob('????????-????-????-????-????????????.json'):
+                if link(path):
+                    continue
+                try:
+                    journal = read(path)
+                except (ValueError, OSError):
+                    continue
+                if (isinstance(journal, dict) and journal.get('origin') == c.origin and
+                        (path == local or journal.get('jobId') == a.job)):
+                    path.unlink()
+        return result
     if a.cmd == 'resume':
         return resume(c, a)
     if a.cmd in ('upload', 'download'):
         transfer(c, a, emit)
         return {}
     if a.cmd == 'list':
+        total = 0
         for page in c.pages('/transfers', dict(direction=a.direction, state=a.state)):
+            total = page.get('totalCount', total + len(page['items']))
             for item in page['items']:
-                emit(item)
-        return {}
+                emit(dict(item, recordId=item.get('id')))
+        return dict(totalCount=total)
     fields = dict(parentFid=a.parent_fid, keyword=a.keyword, searchType=a.search_type)
+    if not a.keyword:
+        fields['parentFid'] = a.parent_fid or '0'
+    if a.page_size:
+        fields['size' if a.keyword else 'pageSize'] = a.page_size
+    require(not (a.keyword and a.single_page))
+    if a.all:
+        fields['all'] = True
     filtering = a.min_bytes is not None or a.max_bytes is not None
-    require(a.keyword or (a.parent_fid and not (filtering or a.search_type or a.quiet)),
+    require(a.keyword or not (filtering or a.search_type or a.quiet),
             'choose_folder_or_keyword')
     require(all(n is None or n >= 0 for n in (a.min_bytes, a.max_bytes)))
     require(a.min_bytes is None or a.max_bytes is None or a.min_bytes <= a.max_bytes)
     if a.quiet:
         fields['quiet'] = True
-    missing = 0
+    missing = count = 0
+    result = dict(file_list=[])
     seen = set()
     for page in c.pages('/files/search' if a.keyword else '/files', fields):
+        for name in ('total', 'checkAllLink', 'browse_hint', 'check_all_link'):
+            if name in page:
+                result[name] = page[name]
+        if 'checkAllLink' in result:
+            result['check_all_link'] = result['checkAllLink']
         for row in page['files']:
             fid = row.get('fid')
-            key = (('fingerprint', fid.rsplit('|', 1)[1]) if fid and '|' in fid and
-                   not fid.endswith('|') else ('fid', fid))
-            if fid and key in seen:
+            if fid and fid in seen:
                 continue
             if fid:
-                seen.add(key)
+                seen.add(fid)
             if filtering:
                 size = row.get('size')
                 if type(size) not in (int, float):
@@ -361,7 +451,18 @@ def run(c, a, emit):
                         or (a.max_bytes is not None and size > a.max_bytes)):
                     continue
             emit(row)
-    return dict(missingSize=missing) if filtering else {}
+            count += 1
+            if len(result['file_list']) < 5:
+                result['file_list'].append(row)
+        if a.single_page:
+            break
+    result.setdefault('total', count)
+    result.update(count=count, hasMore=page.get('hasMore', False))
+    if not a.keyword:
+        result.update(parent_fid=fields['parentFid'])
+    if filtering:
+        result.update(missingSize=missing)
+    return result
 
 
 def browse_directory(path):
@@ -381,6 +482,45 @@ def browse_directory(path):
     return folder
 
 
+def failed(row):
+    if isinstance(row, list):
+        return any(failed(item) for item in row)
+    if not isinstance(row, dict):
+        return False
+    bad = ('failed', 'unknown', 'timeout', 'needs_correction', 'outcome_unknown', 'needs_rework', 'partial_failure')
+    return bool(row.get('outcome') == 'paused' or row.get('valid') is False or row.get('error') or row.get('errors')
+                or row.get('failedCount') or row.get('fail_count') or row.get('failedResults')
+                or row.get('error_count') or row.get('errorCount') or row.get('code') == 'PROPOSAL_INVALID'
+                or any(str(row.get(k, '')).lower() in bad for k in ('status', 'outcome', 'result_status'))
+                or any(failed(row.get(k)) for k in ('data', 'result', 'results', 'candidates', 'proposals', 'task')))
+
+
+def aggregate(summary, row):
+    if row.get('directory') and not failed(row):
+        return
+    summary['fileCount'] += 1
+    summary['totalSize'] += row.get('size', 0)
+    name = row.get('name') or row.get('fileName') or row.get('fid')
+    if name and len(summary['fileNames']) < 20:
+        summary['fileNames'].append(name)
+    if failed(row):
+        summary['failedCount'] += 1
+        if row.get('upstreamCode') is not None and 'upstreamCode' not in summary:
+            summary.update({k: row[k] for k in ('upstreamCode', 'upstreamMessage', 'recovery') if k in row})
+    elif row.get('status') in ('success', 'completed'):
+        summary['successCount'] += 1
+        if row.get('fid') and len(summary['fids']) < 20:
+            summary['fids'].append(row['fid'])
+        if row.get('instant'):
+            summary['instantUploadCount'] += 1
+            summary['instantUpload'] = True
+        if summary['successCount'] == 1:
+            summary['fullPath'] = row.get('fullPath') or row.get('filePath', '')
+            for key in ('fileName', 'filePath', 'recordId'):
+                if key in row:
+                    summary[key] = row[key]
+
+
 def main():
     summary = {'count': 0, 'failed': 0, 'skipped': 0}
     client = None
@@ -391,43 +531,92 @@ def main():
             print(json.dumps(dict(code=pair(a.url), next='Pass this code to quark_transfers_change '
                                   'with action pair_script. It is not a secret.')))
             return 0
+        if a.cmd == 'init':
+            base = a.base_dir.expanduser().resolve()
+            base.mkdir(parents=True, exist_ok=True)
+            print(json.dumps(dict(result=dict(task_dir=tempfile.mkdtemp(prefix='organize-', dir=base)))))
+            return 0
+        if a.cmd == 'check':
+            results = []
+            for index, file in enumerate(a.proposal):
+                path = Path(file)
+                if a.task_dir and not path.is_absolute() and not path.exists():
+                    path = a.task_dir / path
+                try:
+                    errors = check_plan(read(str(path)))
+                except (ValueError, OSError):
+                    errors = [dict(field='proposal', code='INVALID_PROPOSAL_FILE')]
+                results.append(dict(index=index, valid=not errors, errors=errors, error_count=len(errors)))
+            count = sum(bool(item['errors']) for item in results)
+            directory = (a.task_dir or Path.cwd()).resolve()
+            with tempfile.NamedTemporaryFile('w', dir=directory, encoding='utf8', delete=False,
+                                             suffix='.jsonl', prefix='check-') as report:
+                for item in results:
+                    report.write(json.dumps(item) + '\n')
+            preview = [dict(item, errors=item['errors'][:20]) for item in results[:20]]
+            print(json.dumps(dict(result=dict(results=preview, proposal_count=len(results)),
+                                  report=report.name, failed=count)))
+            return int(bool(count))
         client = Client()
+        transferring = a.cmd in ('upload', 'download', 'resume')
+        if transferring:
+            summary.update(fileNames=[], fids=[], fileCount=0, totalSize=0, successCount=0,
+                           failedCount=0, instantUpload=False, instantUploadCount=0, fullPath='')
         directory, prefix = client.home, a.cmd + '-'
         task = a.cmd == 'find' and a.task_dir is not None
         if task:
-            require(a.keyword is None and a.parent_fid)
+            require(a.keyword is None)
             directory = browse_directory(a.task_dir)
             prefix = time.strftime('browse-%Y%m%d-%H%M%S-')
         with tempfile.NamedTemporaryFile('w', dir=directory, encoding='utf8', delete=False,
-                                         suffix='.jsonl', prefix=prefix) as report:
+                                         suffix='.tmp' if a.cmd == 'find' else '.jsonl', prefix=prefix) as report:
+            def redact(row):
+                safe = clean(row, client.token)
+                if a.cmd == 'call' and a.operation == 'share.create':
+                    data = row.get('data', {})
+                    code = data.get('passcode') if isinstance(data, dict) else None
+                    if data and code and isinstance(code, str) and data.get('url') and not failed(row):
+                        safe['data']['passcode'] = clean(code, client.token)
+                return safe
+
             last_notice = 0
             def emit(row):
                 nonlocal last_notice
-                if summary['count'] == 0:
+                if summary['count'] == 0 and a.cmd != 'find':
                     summary['report'] = report.name
-                if a.cmd in ('upload', 'download') and len(client.notices) > last_notice:
+                if transferring:
+                    aggregate(summary, row)
+                if transferring and client.notices and client.terminal > last_notice:
                     row['notice'] = client.notices[-1]
-                    last_notice = len(client.notices)
-                report.write(json.dumps(clean(row, client.token), ensure_ascii=False) + '\n')
+                    last_notice = client.terminal
+                report.write(json.dumps(redact(row), ensure_ascii=False) + '\n')
                 report.flush()
                 summary['count'] += 1
-                summary['failed'] += int('error' in row or row.get('status') == 'failed')
+                if a.cmd in ('call', 'rename', 'upload', 'download'):
+                    summary['failed'] += int(failed(row))
                 if row.get('status') == 'cancelled':
                     summary['cancelled'] = summary.get('cancelled', 0) + 1
                 if 'error' in row and summary['failed'] <= 5:
                     summary.setdefault('errors', []).append({k: row[k] for k in
-                        ('error', 'upstreamCode', 'upstreamMessage', 'recovery', 'jobId') if k in row})
+                        ('error', 'message', 'upstreamCode', 'upstreamMessage', 'recovery', 'jobId', 'path') if k in row})
                 summary['skipped'] += int(row.get('status') == 'skipped')
                 # Keep the printed summary short. The report lists every file.
-                if a.cmd == 'upload' and row.get('status') == 'success' and row.get('fid'):
+                if a.cmd == 'upload' and not row.get('directory') and row.get('status') == 'success' and row.get('fid'):
                     files = summary.setdefault('files', [])
                     if len(files) < 20:
                         files.append({k: row[k] for k in ('name', 'fid')})
                 if row.get('jobId'):
                     summary['lastJobId'] = row['jobId']
             summary['result'] = run(client, a, emit)
-            if task:
-                summary['report'] = report.name
+            if a.cmd == 'resume':
+                aggregate(summary, summary['result'])
+            if a.cmd in ('call', 'rename', 'resume') and failed(summary['result']):
+                summary['failed'] = max(1, summary['failed'])
+        if a.cmd == 'find':
+            final = Path(report.name).with_suffix('.jsonl')
+            os.replace(report.name, final)
+            summary['report'] = str(final)
+            summary['result']['file_path'] = str(final)
         if summary['failed']:
             status = 1
     except KeyboardInterrupt:
@@ -435,17 +624,27 @@ def main():
         status = 130
     except Error as e:
         summary.update(error=e.code, **e.details)
-        status = 2 if e.code in ('usage', 'configure', 'permissions', 'origin', 'unsafe_url', 'task_directory_missing',
+        if client and a.cmd == 'resume':
+            summary.update(failed=1, failedCount=1, recordId=a.job)
+        status = 2 if e.code in ('usage', 'missing_record_id', 'missing_upload_path', 'missing_fid', 'configure', 'permissions', 'origin', 'unsafe_url', 'task_directory_missing',
                                   'invalid_input') else 1
     except (ValueError, KeyError, TypeError):
         summary.update(error='invalid_input_or_response')
         status = 2
+    except OSError as exc:
+        command = getattr(locals().get('a'), 'cmd', 'client')
+        summary.update(error=command + '_io', message=exc.strerror or 'Local file operation failed.',
+                       recovery='Check the path, available space and permissions before continuing.')
+        status = 1
     except Exception:
         summary.update(error='io_or_protocol')
         status = 1
     if 'report' in locals() and 'report' not in summary:
         Path(report.name).unlink(missing_ok=True)
     if client:
+        if a.cmd == 'upload' and getattr(client, 'inputs', None):
+            summary.update(fileNames=[p.name for p in list(client.inputs)[:20]],
+                           fileCount=len(client.inputs), totalSize=sum(client.inputs.values()))
         if client.notices:
             summary['notices'] = client.notices
             try:
@@ -457,7 +656,10 @@ def main():
             except OSError:
                 summary['noticeReportError'] = 'io'
                 status = 1
+        raw = summary.get('result')
         summary = clean(summary, client.token)
+        if raw and a.cmd == 'call' and a.operation == 'share.create':
+            summary['result'] = redact(raw)
     print(json.dumps(summary, separators=(',', ':')))
     return status
 

@@ -1,8 +1,24 @@
 export const errors = {
-  outcome_unknown: [409, 'The change was sent, but its result is unknown.', 'Check your drive before trying again.'],
-  transfer_changed: [409, 'The file changed or could not be verified.', 'Discard the partial download and start this file again.'],
-  transfer_cancelled: [409, 'Download cancelled.', 'Keep the original file and start a new download if needed.'],
-  transfer_finishing: [409, 'Saving download.', 'The download is being saved and can no longer be cancelled.'],
+  outcome_unknown: [
+    409,
+    'The change was sent, but its result is unknown.',
+    'Check your drive before trying again.',
+  ],
+  transfer_changed: [
+    409,
+    'The file changed or could not be verified.',
+    'Discard the partial download and start this file again.',
+  ],
+  transfer_cancelled: [
+    409,
+    'Download cancelled.',
+    'Keep the original file and start a new download if needed.',
+  ],
+  transfer_finishing: [
+    409,
+    'Saving download.',
+    'The download is being saved and can no longer be cancelled.',
+  ],
   not_connected: [409, 'No Quark account is connected.', 'Connect Quark Drive from the dashboard.'],
   account_changed: [
     409,
@@ -29,7 +45,11 @@ export const errors = {
     'Check the original operation before retrying.',
   ],
   confirmation_changed: [409, 'The details changed.', 'Review the new preview and confirm again.'],
-  job_not_resumable: [409, 'This job cannot be resumed.', 'Check the job and your drive before taking further action.'],
+  job_not_resumable: [
+    409,
+    'This job cannot be resumed.',
+    'Check the job and your drive before taking further action.',
+  ],
   confirmation_required: [
     409,
     'Approval required.',
@@ -73,6 +93,7 @@ export interface Notice {
   url?: string
 }
 export interface ErrorOptions {
+  issues?: { path: string; message: string }[]
   notice?: Notice
   recovery?: string
   retryable?: boolean

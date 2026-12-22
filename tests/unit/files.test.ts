@@ -1,6 +1,6 @@
 ﻿import { test, expect } from 'vitest'
 import { advance } from '../../src/server/domain/files/pages'
-import { strictPath, identity } from '../../src/server/domain/files/rows'
+import { strictPath, identity, project } from '../../src/server/domain/files/rows'
 function state() {
   return { more: true, page: 1, pending: [], nextTime: 0, matched: 0, retrieved: 0, missingSize: 0 }
 }
@@ -40,4 +40,17 @@ test('strict absolute paths and exact case-sensitive suffix identity', () => {
   expect(identity('a|b|X')).toBe(identity('b|X'))
   expect(identity('a|')).not.toBe(identity('b|'))
   expect(identity('a|X')).not.toBe(identity('a|x'))
+})
+
+test('nested formats and unprojected paths preserve metadata without leaking credentials', () => {
+  const format_type = { sources: ['media', { codec: 'test', token: 'secret' }] }
+  expect(
+    project({
+      format_type,
+      full_path: [{ other: 42, url: 'https://pan.quark.cn/?signature=secret' }],
+    }),
+  ).toEqual({
+    format_type: { sources: ['media', { codec: 'test' }] },
+    full_path: [{ other: 42, url: '[redacted]' }],
+  })
 })

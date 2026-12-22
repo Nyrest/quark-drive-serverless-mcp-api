@@ -9,12 +9,13 @@ import {
   pageRequest,
   pollPath,
 } from '../quark/auth'
+import { vipUrl, loginResult, checkLogin } from '../quark/account'
 import { requireData } from '../quark/envelope'
 import { AccountEngine } from './account-engine'
 import { type Binding, type BindingPhase, finish, grantHealth } from './account-state'
 
 export type BindingAction = 'start' | 'status' | 'cancel' | 'manual'
-export interface BindingView {
+export interface BindingView extends Partial<ReturnType<typeof loginResult>> {
   phase: BindingPhase
   startedAt: number | null
   updatedAt: number | null
@@ -28,11 +29,19 @@ export interface BindingView {
 export class AccountBinding extends AccountEngine {
   private polling?: string
   private async view(owner: string): Promise<BindingView> {
-    const { binding: b } = await this.get()
+    const state = await this.get()
+    const { binding: b } = state
     if (!b) return { phase: 'idle', startedAt: null, updatedAt: null, expiresAt: null }
     if (b.owner !== owner) throw new AppError('forbidden')
     const pageUrl = b.phase === 'waiting' && b.page ? (await this.page(b)).url : undefined
     return {
+      ...(b.phase === 'connected' && b.approval && state.grant
+        ? loginResult(
+            (await this.snapshot(state, undefined, true)).data.userId,
+            b.approval,
+            b.skill_vip_url,
+          )
+        : {}),
       phase: b.phase,
       startedAt: b.startedAt,
       updatedAt: b.updatedAt,
@@ -63,8 +72,20 @@ export class AccountBinding extends AccountEngine {
     if (!sessionId) throw new AppError('unauthorized')
     const owner = await sha256(sessionId)
     if (action === 'start') {
+      const before = await this.get()
+      let checked: string | undefined
+      if (before.grant && !grantHealth(before.grant, this.now()).canBind) {
+        const reply = await this.attempt({ method: 'GET', path: '/open/v1/user/info' })
+        if (reply.body.status === 0)
+          checkLogin(reply.body.data as Record<string, unknown> | undefined)
+        checked = before.grant.epoch
+      }
       const state = await this.change((s) => {
-        if (!grantHealth(s.grant, this.now()).canBind) throw new AppError('conflict')
+        if (
+          s.grant?.intent === 'revocation' ||
+          (!grantHealth(s.grant, this.now()).canBind && checked !== s.grant?.epoch)
+        )
+          throw new AppError('conflict')
         const b = s.binding
         if (
           b &&
@@ -116,7 +137,8 @@ export class AccountBinding extends AccountEngine {
       }
     } else {
       const b = (await this.get()).binding
-      if (b && b.owner !== owner) throw new AppError('forbidden')
+      if (b && b.owner !== owner && !(action === 'manual' && b.phase === 'connected'))
+        throw new AppError('forbidden')
       if (action === 'cancel') {
         await this.change((s) => {
           if (s.binding?.id === b?.id) delete s.binding
@@ -124,21 +146,23 @@ export class AccountBinding extends AccountEngine {
       } else if (action === 'manual') {
         if (!field(code)) throw new AppError('invalid_input')
         // Manual exchange can also start from idle without requesting a new page.
-        const id =
-          b?.id ??
-          (await this.change((s) => {
-            if (s.binding || !grantHealth(s.grant, this.now()).canBind)
-              throw new AppError('conflict')
-            const now = this.now()
-            s.binding = {
-              id: crypto.randomUUID(),
-              owner,
-              phase: 'requesting',
-              startedAt: now,
-              updatedAt: now,
-            }
-            return s.binding.id
-          }))
+        const id = await this.change((s) => {
+          if (
+            s.binding?.id !== b?.id ||
+            s.grant?.intent === 'revocation' ||
+            s.binding?.phase === 'exchanging'
+          )
+            throw new AppError('conflict')
+          const now = this.now()
+          s.binding = {
+            id: crypto.randomUUID(),
+            owner,
+            phase: 'requesting',
+            startedAt: now,
+            updatedAt: now,
+          }
+          return s.binding.id
+        })
         await this.exchange(id, String(code), true)
       } else if (b) await this.poll(b.id)
     }
@@ -187,7 +211,23 @@ export class AccountBinding extends AccountEngine {
       const approval = ['confirmed', 'second_confirmed', 'install_confirmed'].find(
         (x) => x === data.status,
       )
-      await this.save(grant, state.generation, crypto.randomUUID(), id, approval)
+      const epoch = crypto.randomUUID()
+      await this.save(grant, state.generation, epoch, id, approval)
+      if (approval && (await this.get()).grant?.epoch === epoch) {
+        // Optional membership lookup must never undo a successful exchange.
+        const reply = await this.attempt({ method: 'GET', path: '/open/v1/user/info' }).catch(
+          () => undefined,
+        )
+        if (reply?.body.status === 0) {
+          const url = vipUrl(
+            (reply.body.data as Record<string, unknown> | undefined)?.skill_vip_url,
+          )
+          if (url)
+            await this.change((s) => {
+              if (s.binding?.id === id && s.grant?.epoch === epoch) s.binding.skill_vip_url = url
+            })
+        }
+      }
     } catch (e) {
       await this.fail(id, e, 'exchanging')
     }

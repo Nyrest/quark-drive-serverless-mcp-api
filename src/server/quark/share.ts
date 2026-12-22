@@ -1,4 +1,37 @@
-﻿import type { QuarkGateway, Fields } from './gateway'
+﻿import { AppError } from '../../shared/errors'
+import { request } from './client'
+import { bundled } from './bundled.server'
+import type { FetcherFn } from './hosts'
+import type { RequestSpec, QuarkGateway, Fields } from './gateway'
+export const guestKey = 'share-guest'
+export function guestRead(spec: RequestSpec, deviceId: string, send?: FetcherFn) {
+  const allowed =
+    spec.method === 'GET'
+      ? spec.path === '/open/v1/share/page_detail'
+      : ['/open/v1/share/detail', '/open/v1/share/search'].includes(spec.path)
+  if (!allowed) throw new AppError('not_connected')
+  // Use the normal remaps and redaction without account rotation or app key updates.
+  return request(
+    spec,
+    {
+      current: async () => ({
+        userId: 'guest',
+        accessToken: 'guest_placeholder',
+        deviceId,
+        expiresAt: null,
+      }),
+      update: async () => {},
+      rotate: async () => {},
+    },
+    {
+      resolve: async () => bundled,
+      recordAuth: async () => {},
+      reject: async () => {},
+    },
+    send,
+  )
+}
+
 export interface Item {
   fid?: string
   file_name?: string
@@ -16,7 +49,7 @@ export interface Share {
   pwd_id?: string
   share_url?: string
   passcode?: string
-  updated_at?: number
+  updated_at?: number | string
 }
 export interface Listing {
   list?: Item[]
@@ -24,7 +57,7 @@ export interface Listing {
   total?: number
 }
 interface Detail {
-  token_info?: { title?: string; stoken?: string }
+  token_info?: { title?: string; stoken?: string; pwd_id?: string }
   detail_info?: Listing
 }
 export interface Save {

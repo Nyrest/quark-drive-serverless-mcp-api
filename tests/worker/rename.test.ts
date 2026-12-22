@@ -120,13 +120,12 @@ test('revert uses the same batch, omits names, blocks forward work and caches co
   })
   await expect(f.call('rename.preview', input)).rejects.toMatchObject({ code: 'conflict' })
 })
-test('only one explicit same-ID retry on ambiguous transport status', async () => {
+test('only one automatic same-ID retry on ambiguous transport status', async () => {
   const f = fixture({ status: -1, errno: 20001 }, { status: -1, errno: 53000 })
   await submit(f)
-  await f.call('rename.resume', { batchId })
-  await f.step()
+  expect(await f.step()).toMatchObject({ status: 'paused' })
   expect(f.sent[1]).toEqual(f.sent[0])
-  await expect(f.call('rename.resume', { batchId })).rejects.toMatchObject({ code: 'conflict' })
+  expect((await f.call('rename.resume', { batchId })).data.status).toBe('running')
 })
 test('large REST and MCP previews and one approved 5000-entry upstream request', async () => {
   const f = fixture({ status: 0, data: { finish: 1, success_count: 5000 } })
@@ -219,8 +218,10 @@ test('accepted batch keeps polling after a write retry and several pauses', asyn
     { status: 0, data: { finish: true, success_count: 1 } },
   )
   await submit(f)
-  expect((await f.call('rename.status', { batchId })).data).toMatchObject({ canResume: true })
-  await f.call('rename.resume', { batchId })
+  expect((await f.call('rename.status', { batchId })).data).toMatchObject({
+    retries: 1,
+    status: 'running',
+  })
   await f.step()
   async function due() {
     const store = storage(env, principal, 'fixture', batchId)
@@ -276,8 +277,9 @@ test('a changed account spends the approval without dispatching any batch', asyn
   expect(f.jobs).toHaveLength(0)
 })
 test('job-level continuation cannot resend an ambiguous write', async () => {
-  const f = fixture({ status: -1, errno: 20001 })
+  const f = fixture({ status: -1, errno: 20001 }, { status: -1, errno: 20001 })
   await submit(f)
+  await f.step()
   const status = (await f.call('rename.status', { batchId })).data
   expect(status).toMatchObject({
     unknownCount: 1,
@@ -285,8 +287,8 @@ test('job-level continuation cannot resend an ambiguous write', async () => {
     resumable: false,
     canResume: true,
   })
-  expect(await f.step()).toMatchObject({ status: 'unknown', resumable: false })
-  expect(f.sent).toHaveLength(1)
+  expect(await f.step()).toMatchObject({ status: 'paused', resumable: false })
+  expect(f.sent).toHaveLength(2)
 })
 test('job-level resume of an accepted task backs off and queries without submitting', async () => {
   const f = fixture(
@@ -417,4 +419,80 @@ test('local account refusal before dispatch allows safe continuation without spe
   expect(await f.step()).toMatchObject({ status: 'completed' })
   expect((await f.call('rename.status', { batchId })).data.retries).toBe(0)
   expect(f.sent).toHaveLength(1)
+})
+
+test('preview reports all zero-based issues without allocating a batch', async () => {
+  const f = fixture()
+  const result = await f.call('rename.preview', {
+    batchId: '',
+    items: [...items, { fid: 'one', new_name: 'x'.repeat(256) }, null],
+  })
+  expect(result.data).toEqual({
+    result_status: 'NEEDS_REWORK',
+    error_count: 5,
+    errors: [
+      { field: 'batch_id', reason: 'INVALID_BATCH_ID' },
+      { item_index: 1, field: 'old_name', reason: 'MISSING_FIELD' },
+      { item_index: 1, field: 'new_name', reason: 'FILE_NAME_TOO_LONG' },
+      { item_index: 1, field: 'fid', reason: 'DUPLICATE_FID', first_index: 0 },
+      { item_index: 2, field: 'item', reason: 'INVALID_FIELD_TYPE' },
+    ],
+  })
+  expect(f.sent).toHaveLength(0)
+  expect(f.jobs).toHaveLength(0)
+})
+test.each(['RENAME', 'REVERT'])(
+  '%s keeps its full retry allowance through repeated throttling',
+  async (kind) => {
+    const f = fixture(
+      ...(kind === 'REVERT' ? [{ status: 0, data: { finish: true, total: 12 } }] : []),
+      { status: -1, errno: 429 },
+      { status: -1, errno: 42900 },
+      { status: -1, errno: 53000 },
+      { status: -1, errno: 53000 },
+      { status: 0, data: { finish: true, total: 12 } },
+    )
+    await submit(f)
+    if (kind === 'REVERT') {
+      expect((await f.call('rename.status', { batchId })).data.total).toBe(1)
+      const preview = await f.call('rename.revert', { batchId }).catch((e) => e.options.preview)
+      expect(
+        (await f.call('rename.revert', { batchId, confirmationId: preview.confirmationId })).data
+          .targetCount,
+      ).toBe(1)
+      await f.step()
+    }
+    for (let i = 0; i < 2; i++) {
+      expect((await f.call('rename.status', { batchId })).data).toMatchObject({
+        reason: 'THROTTLED',
+        retries: 0,
+        canResume: true,
+      })
+      await f.call('rename.resume', { batchId })
+      await f.step()
+    }
+    expect((await f.step()).status).toBe('paused')
+    expect((await f.call('rename.status', { batchId })).data).toMatchObject({
+      retries: 1,
+      canResume: true,
+    })
+    await f.call('rename.resume', { batchId })
+    expect((await f.step()).status).toBe('completed')
+    const attempts = f.sent.filter((r) => r.body?.operation === kind)
+    expect(attempts).toEqual(Array(5).fill(attempts[0]))
+  },
+)
+
+test('validation pages cover every issue in input order', async () => {
+  const f = fixture()
+  const items = Array(121).fill(null)
+  const first = await f.call('rename.preview', { items })
+  expect(first.data.error_count).toBe(121)
+  const next = await f.call('rename.preview', { items, cursor: first.nextCursor })
+  expect(next.nextCursor).toBeUndefined()
+  expect(
+    [first, next].flatMap((r) =>
+      (r.data.errors as { item_index: number }[]).map((e) => e.item_index),
+    ),
+  ).toEqual(items.map((_, i) => i))
 })

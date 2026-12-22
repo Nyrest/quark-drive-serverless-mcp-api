@@ -1,4 +1,4 @@
-﻿import { applyD1Migrations, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
+import { applyD1Migrations, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { beforeAll, expect, test, vi } from 'vitest'
 import { digest } from '../../src/server/domain/organize/plan'
@@ -77,7 +77,9 @@ function scenario() {
     )
   }
   let user = 'original'
-  async function bind(id = 'original') {
+  let approval: string | undefined
+  async function bind(id = 'original', status?: string) {
+    approval = status
     user = id
     expect(unwrap(await account.binding('fixture', 'manual', 'manual-code')).phase).toBe(
       'connected',
@@ -90,6 +92,7 @@ function scenario() {
     const path = url.pathname
     if (path === exchangePath)
       return ok({
+        status: approval,
         user_id: user,
         access_token: 'test-access',
         refresh_token: 'test-refresh',
@@ -210,7 +213,7 @@ async function start(f: Scenario, action: Action) {
 
 const jobs = (Object.keys(paths) as Action[]).filter((a) => !a.startsWith('files.'))
 test.each(jobs)(
-  '%s withholds the accepted reply on disconnect and cannot be resubmitted',
+  '%s withholds the accepted reply on disconnect and cannot automatically resubmit',
   async (action) => {
     const f = scenario()
     try {
@@ -223,10 +226,6 @@ test.each(jobs)(
       await expect(f.call('jobs.resume', { id })).rejects.toMatchObject({
         code: 'job_not_resumable',
       })
-      if (job.taskId)
-        await expect(f.call('organize.resume', { taskId: job.taskId })).rejects.toMatchObject({
-          code: 'outcome_unknown',
-        })
       if (job.batchId)
         expect(await f.call('rename.resume', { batchId: job.batchId })).toMatchObject({
           status: 'outcome_unknown',
@@ -236,6 +235,14 @@ test.each(jobs)(
       expect(result).toMatchObject({ status: 'unknown', resumable: false })
       expect(JSON.stringify(result)).not.toContain('withheld-task')
       expect(f.stats).toMatchObject({ sends: 1, polls: 0 })
+      if (job.taskId) {
+        // Only an explicit resume may schedule the original frozen organization plan.
+        expect(await f.call('organize.resume', { taskId: job.taskId })).toMatchObject({
+          taskId: job.taskId,
+          is_resume: true,
+        })
+        expect(f.stats.sends).toBe(1)
+      }
     } finally {
       await f.close()
     }
@@ -287,6 +294,7 @@ test.each(['files.move', 'files.create_folders'] as const)(
       if (action === 'files.move') await expect(run()).rejects.toMatchObject({ code: 'conflict' })
       else expect(await run()).toMatchObject({ results: [{ error: 'outcome_unknown' }] })
       expect(f.stats).toMatchObject({ sends: 1, polls: 0 })
+
       expect(
         await env.DB.prepare('SELECT id FROM job_starts WHERE key=?')
           .bind(f.ctx.idempotencyKey)
@@ -304,7 +312,7 @@ test.each(['accepted', 'lost'] as const)(
     const f = scenario()
     try {
       await f.bind()
-      const { id } = await start(f, 'rename.submit')
+      const { id, batchId } = await start(f, 'rename.submit')
       f.target.path = rename
       f.target.reply = () => {
         if (f.stats.sends === 1) return refused(11001)
@@ -312,12 +320,19 @@ test.each(['accepted', 'lost'] as const)(
         return ok({ finish: true, success_count: 1 })
       }
       await fire(id)
+      if (result === 'lost')
+        expect(await f.call('rename.status', { batchId })).toMatchObject({
+          status: 'running',
+          retries: 1,
+        })
       expect(await f.ctx.jobs.get(id)).toMatchObject({
-        status: result === 'lost' ? 'unknown' : 'completed',
+        status: result === 'lost' ? 'running' : 'completed',
         resumable: false,
       })
       await fire(id)
-      expect(f.stats).toEqual({ sends: 2, rotations: 1, polls: 0 })
+      expect(f.stats).toEqual({ sends: result === 'lost' ? 3 : 2, rotations: 1, polls: 0 })
+      if (result === 'lost')
+        expect(await f.ctx.jobs.get(id)).toMatchObject({ status: 'paused', resumable: false })
     } finally {
       await f.close()
     }
@@ -367,6 +382,19 @@ test.each(['expired', 'reauthorize'] as const)(
     }
   },
 )
+test('decommission succeeds without a connected account', async () => {
+  const f = scenario()
+  try {
+    const { generation } = await f.account.status()
+    expect(await f.call('account.decommission', { generation })).toMatchObject({
+      revoked: false,
+      removed: false,
+    })
+    expect(f.stats.sends).toBe(0)
+  } finally {
+    await f.close()
+  }
+})
 test('decommission approval is invalid after binding again, even for the same account', async () => {
   const f = scenario()
   try {
@@ -386,3 +414,69 @@ test('decommission approval is invalid after binding again, even for the same ac
     await f.close()
   }
 })
+
+test('account operations expose login benefits, validate duplicate login and guide app-only unlinking', async () => {
+  const f = scenario()
+  try {
+    f.target.path = '/open/v1/user/info'
+    f.target.reply = () =>
+      ok({ user_id: 'original', nickname: 'Owner', skill_vip_url: 'https://pan.quark.cn/#/vip' })
+    await f.bind('original', 'confirmed')
+    expect(await f.call('account.status')).toMatchObject({
+      userId: 'original',
+      status: 'confirmed',
+      benefits: { tiers: expect.any(Array) },
+      skill_vip_url: 'https://pan.quark.cn/#/vip',
+    })
+    await expect(f.call('account.connect')).rejects.toMatchObject({
+      code: 'conflict',
+      message: expect.stringContaining('Owner'),
+    })
+    expect(await f.call('account.unbind_guide')).toMatchObject({
+      deviceId: 'test-device',
+      manualPath: expect.stringContaining('登录授权管理'),
+      warning: expect.stringContaining('都将失效'),
+      requiresAppConfirmation: true,
+    })
+  } finally {
+    await f.close()
+  }
+})
+
+test.each(['rename.submit', 'rename.revert'] as const)(
+  '%s retries one timeout and pauses until explicit same-batch resume',
+  async (action) => {
+    const f = scenario()
+    try {
+      await f.bind()
+      const { id, batchId } = await start(f, action)
+      f.target.path = rename
+      f.target.reply = () => {
+        throw new DOMException('Request timed out', 'TimeoutError')
+      }
+      await fire(id)
+      expect(await f.call('rename.status', { batchId })).toMatchObject({
+        status: 'running',
+        retries: 1,
+      })
+      await fire(id)
+      expect(await f.call('rename.status', { batchId })).toMatchObject({
+        status: 'paused',
+        reason: 'NETWORK_UNKNOWN',
+        canResume: true,
+      })
+      await fire(id)
+      expect(f.stats.sends).toBe(2)
+      f.target.reply = () => ok({ finish: true, success_count: 1 })
+      const resumed = await f.call('rename.resume', { batchId })
+      await fire(String(resumed.jobId))
+      expect(await f.call('rename.status', { batchId })).toMatchObject({
+        status: 'success',
+        batchId,
+      })
+      expect(f.stats.sends).toBe(3)
+    } finally {
+      await f.close()
+    }
+  },
+)

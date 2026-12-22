@@ -1,13 +1,14 @@
 ﻿import { test, expect } from 'vitest'
 import { begin, update } from '../../src/server/domain/rename/state'
-import { plan, preview } from '../../src/server/domain/rename/plan'
+import { plan, preview, validate } from '../../src/server/domain/rename/plan'
 const items = [{ fid: 'a|1', old_name: 'a', new_name: 'b', parent_fid: 'p' }]
 test('validation preserves literal names and rejects duplicate fingerprints and long UTF-16 names', async () => {
   expect(preview.safeParse({ items: [{ ...items[0], new_name: '😀'.repeat(128) }] }).success).toBe(
     false,
   )
-  await expect(plan({ items: [...items, { ...items[0], fid: 'b|1' }] })).rejects.toMatchObject({
-    code: 'invalid_input',
+  expect(validate({ items: [...items, { ...items[0], fid: 'b|1' }] })).toMatchObject({
+    result_status: 'NEEDS_REWORK',
+    errors: [{ item_index: 1, first_index: 0, reason: 'DUPLICATE_FILE_FINGERPRINT' }],
   })
   const p = await plan({
     items: [...items, { ...items[0], fid: '2' }, { fid: '3', old_name: 'a', new_name: 'a' }],

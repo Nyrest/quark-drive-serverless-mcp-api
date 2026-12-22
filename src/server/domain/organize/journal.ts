@@ -2,9 +2,9 @@ import { z } from 'zod'
 import { AppError } from '../../../shared/errors'
 import { hex } from '../../crypto'
 import type { Row } from '../../quark/files'
-import { business, type ResponseBody } from '../../quark/organize'
+import { diagnostic, routes, business, type ResponseBody } from '../../quark/organize'
 import { identity, nonempty, object } from '../files/rows'
-import type { Folder, Plan } from './plan'
+import { diagnostics, type Folder, type Plan } from './plan'
 
 export const random = (size = 8) => hex(crypto.getRandomValues(new Uint8Array(size)))
 export type Phase = 'forward' | 'undo'
@@ -169,11 +169,44 @@ export function nextIntent(wal: Entry[], phase: Phase, p?: Plan): Intent | undef
           throw new Dependency({
             code: 'DEPENDENCY_UNAVAILABLE',
             stage: 'move',
+            source: 'local',
+            msg: 'The destination folder has no usable ID. 目标目录缺少可用编号。',
+
+            api_path: routes.CREATE,
+            hint: 'Check the failed folder before continuing. 请检查创建失败的目录。',
+            dir_result: object(result)
+              ? Object.fromEntries(
+                  Object.entries(result)
+                    .filter(([key]) =>
+                      [
+                        'status',
+                        'fid',
+                        'msg',
+                        'message',
+                        'error_info',
+                        'code',
+                        'errno',
+                        'fail_code',
+                        'fail_msg',
+                        'hint',
+                        'reason',
+                      ].includes(key),
+                    )
+                    .flatMap(([key, v]) => {
+                      const value = typeof v === 'number' ? v : diagnostic(v)
+                      return value === undefined ? [] : [[key, value] as const]
+                    }),
+                )
+              : undefined,
             location: `operations.${operation_index}.to`,
             batch_id: folder.intent.batch_id,
             task_id,
-            requested_path: folder.path,
-            dir_result_keys: object(dirs) ? Object.keys(dirs).slice(0, 20) : [],
+            requested_path: diagnostic(folder.path),
+            dir_result_keys: object(dirs)
+              ? Object.keys(dirs)
+                  .slice(0, 20)
+                  .map((k) => diagnostic(k) ?? '')
+              : [],
             response_code: response && business(response),
             response_finish: response?.data?.finish === true,
           })
@@ -206,7 +239,8 @@ export const error = z.object({
   location: z.string().optional(),
   batch_id: z.string().optional(),
   task_id: z.string().optional(),
-  req_id: z.string().optional(),
+  ...diagnostics,
+  dir_result: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
   requested_path: z.string().optional(),
   dir_result_keys: z.array(z.string()).optional(),
   response_code: z.number().optional(),

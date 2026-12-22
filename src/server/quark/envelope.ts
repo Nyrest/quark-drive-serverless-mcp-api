@@ -48,17 +48,48 @@ export function authCode(n: unknown): n is number {
 // campaign and search parameters intact, including names such as "keyword".
 const credentialName =
   /token|password|passcode|pwd|signature|authorization|secret|cookie|session|ticket|credential|expires|(?:^|[-_])(?:pass|sig|sign|auth|code|key)(?:$|[-_])|(?:api|access|auth|sign|private)key$|authcode$/i
-export function safeNotice(body: Envelope, secrets: readonly string[] = []): Notice | undefined {
-  const containsSecret = (value: string) =>
+function containsSecret(value: string, secrets: readonly string[]) {
+  return (
     secrets.some((s) => s && (value.includes(s) || value.includes(encodeURIComponent(s)))) ||
-    /qdm_|bearer\s|(?:token|signature|auth_key|password|passcode|pwd|cookie|expires)\s*[:=]/i.test(
+    /qdm_|bearer\s|(?:token|signature|auth_key|password|passcode|pwd|cookie|expires|secret|ticket|session|credential)\s*[:=]|(?:^|[?&#])(?:sig|sign|auth|key|code|access_key|api_key)=/i.test(
       value,
     )
-  const hint = typeof body.member_hint === 'string' ? body.member_hint : ''
-  const text = containsSecret(hint) ? '[redacted]' : hint
+  )
+}
+
+export function safeMessage(body: Envelope, secrets: readonly string[] = []) {
+  const message = [body.agent_msg, body.error_info, body.errorInfo].find(
+    (value) => typeof value === 'string' && value.trim(),
+  )
+  if (
+    !message ||
+    message.length > 512 ||
+    /https?:|[\r\n]|authorization|x-pan-/i.test(message) ||
+    containsSecret(message, secrets)
+  )
+    return 'Quark rejected the request.'
+  return message.trim()
+}
+
+function safeFragment(hash: string, secrets: readonly string[]) {
+  let fragment: string
+  try {
+    fragment = decodeURIComponent(hash.slice(1))
+  } catch {
+    return false
+  }
+  if (containsSecret(fragment, secrets)) return false
+  return fragment
+    .split(/[?&#;/]/)
+    .every((part) => !part.includes('=') || !credentialName.test(part.split('=')[0].trim()))
+}
+
+export function safeNotice(body: Envelope, secrets: readonly string[] = []): Notice | undefined {
+  const hint = typeof body.member_hint === 'string' ? body.member_hint : undefined
+  const text = hint && containsSecret(hint, secrets) ? '[redacted]' : hint
   const raw = body.metadata?.skill_vip_url
   let url: string | undefined
-  if (typeof raw === 'string' && !containsSecret(raw) && URL.canParse(raw)) {
+  if (typeof raw === 'string' && !containsSecret(raw, secrets) && URL.canParse(raw)) {
     const u = new URL(raw)
     if (
       u.protocol === 'https:' &&
@@ -67,26 +98,33 @@ export function safeNotice(body: Envelope, secrets: readonly string[] = []): Not
       !u.port &&
       /(^|\.)quark\.cn$/i.test(u.hostname) &&
       ![...u.searchParams].some(
-        ([key, value]) => credentialName.test(key) || containsSecret(value),
+        ([key, value]) => credentialName.test(key) || containsSecret(value, secrets),
       ) &&
-      !u.hash
+      safeFragment(u.hash, secrets)
     )
       url = u.href
   }
-  return text || url ? { kind: 'member_hint', text, ...(url ? { url } : {}) } : undefined
+  if (text === undefined && !url) return undefined
+  const link = url ? `[去升级](${url})` : ''
+  return {
+    kind: 'member_hint',
+    text: [text, link].filter(Boolean).join('\n\n'),
+    ...(url ? { url } : {}),
+  }
 }
-export function requireData<T>(reply: QuarkReply<T>): T {
+export function requireData<T>(reply: QuarkReply<T>, secrets: readonly string[] = []): T {
   const { body, accepted } = reply
   if ((body.status === 0 || accepted) && body.data != null) return body.data
   const code = typeof body.errno === 'number' ? body.errno : reply.httpStatus
   const category =
     code === 11000 ? 'reconnect' : [429, 42900].includes(code) ? 'rate_limited' : 'upstream'
   const id = body.req_id ?? body.reqId
-  throw new AppError(category, undefined, {
-    notice: safeNotice(body),
+  const message = safeMessage(body, secrets)
+  throw new AppError(category, message, {
+    notice: safeNotice(body, secrets),
     upstream: {
       code,
-      message: 'Quark rejected the request.',
+      message,
       requestId: typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id) ? id : undefined,
     },
   })

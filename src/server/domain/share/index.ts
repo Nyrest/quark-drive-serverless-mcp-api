@@ -1,9 +1,9 @@
 ﻿import { z } from 'zod'
 import { AppError } from '../../../shared/errors'
-import { requireData, safeNotice } from '../../quark/envelope'
+import { safeNotice } from '../../quark/envelope'
 import { shareApi } from '../../quark/share'
 import { defineOperation } from '../../registry/operation'
-import { parseShare, link, issue } from './handles'
+import { parseShare, publicLink, link, issue } from './handles'
 import {
   browse,
   nonempty,
@@ -76,6 +76,7 @@ const resultSchema = z.object({
   message: optional,
   task_type: count,
   taskStatus: count,
+  stage: z.enum(['submission', 'polling', 'timeout', 'failed', 'paused']).optional(),
   save_as: z.object({ to_pdir_fid: optional, to_pdir_name: optional }).optional(),
   success_count: count,
   fail_count: count,
@@ -94,10 +95,13 @@ export const operations = [
       description: '请先确认文件和有效期，再创建公开或加密链接。提取码由夸克生成。',
     },
     input: z.strictObject({
-      fids: z.array(nonempty).min(1),
+      fids: z.preprocess(
+        (value) => value ?? [],
+        z.array(nonempty).min(1, 'Select files to share. 请选择要分享的文件。'),
+      ),
       title: nonempty.optional(),
-      access: z.enum(['public', 'passcode']).optional(),
-      expiry: z.enum(expiry).optional(),
+      access: z.union([z.enum(['public', 'passcode']), positive]).optional(),
+      expiry: z.union([z.enum(expiry), z.number()]).optional(),
     }),
     output: z.object({ url: z.string(), passcode: optional }),
     rest: { method: 'POST', path: '/shares' },
@@ -113,13 +117,27 @@ export const operations = [
       const reply = await shareApi(ctx.quark, await ctx.quark.accountKey()).create({
         fid_list: fids,
         ...(title ? { title } : {}),
-        ...(access ? { url_type: access === 'public' ? 1 : 2 } : {}),
-        ...(period ? { expired_type: expiry.indexOf(period) + 1 } : {}),
+        ...(access
+          ? {
+              url_type: typeof access === 'number' ? access : access === 'public' ? 1 : 2,
+            }
+          : {}),
+        ...(period
+          ? {
+              expired_type: typeof period === 'number' ? period : expiry.indexOf(period) + 1,
+            }
+          : {}),
       })
-      const data = requireData(reply)
-      if (!data.share_url) throw new AppError('upstream')
+      const data = shareData(reply, [reply.body.data?.passcode ?? ''])
+      if (!data.share_url)
+        throw new AppError('upstream', 'Quark returned no share link. 夸克未返回分享链接。', {
+          recovery: 'Check created links in Quark before sharing again. 请先检查已创建的分享。',
+        })
       const src = parseShare(data.share_url, data.passcode)
-      return { data: { url: link(src.id), passcode: src.passcode }, notice: safeNotice(reply.body) }
+      return {
+        data: { url: link(src.id), passcode: clean(src.passcode) },
+        notice: safeNotice(reply.body, [src.passcode ?? '']),
+      }
     },
   }),
   defineOperation({
@@ -151,7 +169,13 @@ export const operations = [
       summary: '搜索分享',
       description: '使用链接或 handle 按关键词搜索分享内容，按页查看结果。',
     },
-    input: z.strictObject({ ...pageInput, keyword: nonempty }),
+    input: z.strictObject({
+      ...pageInput,
+      keyword: z.preprocess(
+        (value) => value ?? '',
+        z.string().regex(/\S/, 'Enter a search term for this share. 请输入分享内搜索关键词。'),
+      ),
+    }),
     output: pageSchema,
     rest: { method: 'POST', path: '/shares/search' },
     mcp: { tool: 'quark_share_read', action: 'search' },
@@ -173,6 +197,8 @@ export const operations = [
         z.object({
           url: z.string(),
           pwd_id: z.string(),
+          share_url: z.string(),
+          passcode: optional,
           title: optional,
           updated_at: optional,
           handle: z.string(),
@@ -181,6 +207,8 @@ export const operations = [
       ),
       total: z.number(),
       hasNextPage: z.boolean(),
+      current_page: z.number(),
+      message: z.string(),
     }),
     rest: { method: 'GET', path: '/shares/updates' },
     mcp: { tool: 'quark_share_read', action: 'updates' },
@@ -189,16 +217,27 @@ export const operations = [
       const key = await ctx.quark.accountKey()
       const page = Number(input.page),
         size = Number(input.size)
-      const data = requireData(await shareApi(ctx.quark, key).updates(page, size))
+      const reply = await shareApi(ctx.quark, key).updates(page, size)
+      const data = shareData({
+        ...reply,
+        body: {
+          ...reply.body,
+          agent_msg: reply.body.error_info || reply.body.agent_msg,
+        },
+      })
       const rows = (data.share_list ?? [])
         .filter((i) => i.pwd_id?.trim() && i.share_url?.trim())
         .slice(0, size)
       const items = []
       for (const row of rows) {
-        const src = parseShare(row.share_url ?? '', row.passcode || undefined)
+        if (!row.share_url) continue
+        const src = parseShare(row.share_url, row.passcode || undefined)
+        const url = publicLink(row.share_url, src.id)
         if (src.id !== row.pwd_id) continue
         items.push({
-          url: link(src.id),
+          url,
+          share_url: url,
+          passcode: clean(src.passcode),
           pwd_id: src.id,
           title: clean(row.title, [src.passcode ?? '']),
           updated_at:
@@ -206,10 +245,22 @@ export const operations = [
           ...(await issue(ctx, key, src, [])),
         })
       }
-      const total = data.total ?? items.length
+      const total = Math.max(0, Math.trunc(Number(data.total ?? items.length)) || 0)
       const hasNextPage = page * size < total
       return {
-        data: { items, total, hasNextPage },
+        data: {
+          items,
+          total,
+          hasNextPage,
+          current_page: page,
+          message: total
+            ? 'Save all updates or choose specific links? 全部存入还是选择指定链接？'
+            : 'No updates. 暂无更新。',
+        },
+        notice: safeNotice(
+          reply.body,
+          items.map((i) => i.passcode ?? ''),
+        ),
         nextCursor: hasNextPage ? String(page + 1) : undefined,
       }
     },
@@ -237,8 +288,21 @@ export const operations = [
     id: 'share.saved_dir',
     summary: 'Find a saved folder',
     description: 'Check where this share was previously saved.',
-    zh: { summary: '查看转存位置', description: '查询上次转存该分享的文件夹。' },
-    input: url,
+    zh: {
+      summary: '查看转存位置',
+      description: '查询上次转存该分享的文件夹。',
+    },
+    input: z.strictObject({
+      url: z.preprocess(
+        (value) => value ?? '',
+        z
+          .string()
+          .regex(
+            /\S/,
+            'Provide a share link to find the saved folder. 请输入分享链接以查询转存目录。',
+          ),
+      ),
+    }),
     output: z.object({
       pdir_fid: nonempty,
       pdir_name: optional,
@@ -249,11 +313,39 @@ export const operations = [
     mcp: { tool: 'quark_share_read', action: 'saved_dir' },
     skill: ['share.saved_dir'],
     async run(ctx, input) {
-      const reply = await shareApi(ctx.quark, await ctx.quark.accountKey()).dir(
-        parseShare(input.url).id,
+      const src = parseShare(input.url)
+      const api = shareApi(ctx.quark, await ctx.quark.accountKey())
+      const reply = await api.dir(src.id).catch((error) => {
+        if (error instanceof AppError && error.code !== 'upstream') throw error
+        throw new AppError('upstream', 'Saved folder lookup interrupted. 转存目录查询中断。', {
+          ...(error instanceof AppError && error.options),
+          recovery: 'Retry the saved folder lookup. 请重新查询转存目录。',
+        })
+      })
+      const secrets = [src.passcode ?? '']
+      if (
+        reply.body.status === 0 &&
+        !reply.body.errno &&
+        (typeof reply.body.data?.pdir_fid !== 'string' || !reply.body.data.pdir_fid.trim())
       )
-      const { pdir_fid, pdir_name, old_pdir_name, strategy } = shareData(reply)
-      return { data: { pdir_fid: required(pdir_fid), pdir_name, old_pdir_name, strategy } }
+        throw new AppError(
+          'upstream',
+          'Quark returned no saved folder ID. 夸克未返回转存目录编号。',
+          {
+            notice: safeNotice(reply.body, secrets),
+            recovery: 'Check where this share was saved in Quark. 请在夸克核实上次转存位置。',
+          },
+        )
+      const { pdir_fid, pdir_name, old_pdir_name, strategy } = shareData(reply, secrets)
+      return {
+        data: {
+          pdir_fid: required(pdir_fid),
+          pdir_name: clean(pdir_name, secrets),
+          old_pdir_name: clean(old_pdir_name, secrets),
+          strategy,
+        },
+        notice: safeNotice(reply.body, secrets),
+      }
     },
   }),
   defineOperation({
@@ -363,7 +455,7 @@ export const operations = [
           items,
         }),
         nextCursor,
-        notice: !nextCursor && job.status !== 'paused' ? notice : undefined,
+        notice: !nextCursor ? notice : undefined,
       }
     },
   }),

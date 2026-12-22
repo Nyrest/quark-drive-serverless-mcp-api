@@ -106,7 +106,7 @@ test.each([32003, 32004])('M5 detail error %i carries message and notice', async
   await expect(f.run('share.save', selected)).rejects.toMatchObject({
     options: {
       upstream: { code: errno, message: 'Rejected' },
-      notice: { text: 'warning', url: link },
+      notice: { text: `warning\n\n[去升级](${link})`, url: link },
     },
   })
 })
@@ -137,6 +137,13 @@ test('M6 returned destination is looked up without supplying an omitted one', as
 test('M7 explicit folder must have an id', async () => {
   await expect(fixture(ok({})).run('share.saved_dir', { url })).rejects.toMatchObject({
     code: 'upstream',
+    message: expect.stringContaining('saved folder ID'),
+  })
+  await expect(fixture().run('share.saved_dir', {})).rejects.toMatchObject({
+    options: { issues: [{ message: expect.stringContaining('saved folder') }] },
+  })
+  await expect(fixture(Error('lost')).run('share.saved_dir', { url })).rejects.toMatchObject({
+    message: expect.stringContaining('lookup interrupted'),
   })
 })
 test('M8 allow empty lists and tokenless first root only', async () => {

@@ -23,7 +23,10 @@ test('immediate Markdown and quota notice', async () => {
   expect((await f.step()).status).toBe('completed')
   expect(await f.result()).toMatchObject({
     data: { outcome: 'completed', text_block: finished.text_block },
-    notice: { text: 'warning', url: 'https://pan.quark.cn/vip' },
+    notice: {
+      text: `warning\n\n[去升级](https://pan.quark.cn/vip)`,
+      url: 'https://pan.quark.cn/vip',
+    },
   })
   expect(f.calls.length).toBe(1)
 })
@@ -50,7 +53,7 @@ test('progress cursor uses last event and notices are replaced as a unit', async
   expect(f.calls[2].body?.process_msg_last_time).toBe(10)
   expect((await f.result()).notice).toEqual({
     kind: 'member_hint',
-    text: '',
+    text: '[去升级](https://quark.cn/vip)',
     url: 'https://quark.cn/vip',
   })
 })
@@ -69,7 +72,12 @@ test.each([
   await f.run('assistant.ask', input)
   await f.step()
   if (!immediate) await f.step()
-  expect((await f.result()).data).toMatchObject({ code, finishReason: reason, outcome: 'failed' })
+  if (code === -1505) expect((await f.result()).data.recovery).toContain('24 hours')
+  expect((await f.result()).data).toMatchObject({
+    code,
+    finishReason: reason,
+    outcome: 'failed',
+  })
 })
 test('timeout retains task and clears notice', async () => {
   const f = fixture(start)
@@ -77,7 +85,12 @@ test('timeout retains task and clears notice', async () => {
   await f.step()
   await f.step(false, { deadline: 1 })
   const result = await f.result()
-  expect(result.data).toMatchObject({ taskId: 't', outcome: 'timeout', code: -1507 })
+  expect(result.data).toMatchObject({
+    taskId: 't',
+    outcome: 'timeout',
+    code: -1507,
+  })
+  expect(result.data.recovery).toContain('5-minute')
   expect(result.notice).toBeUndefined()
   expect(f.calls.length).toBe(1)
 })
@@ -93,10 +106,23 @@ test('no second ask after socket loss, replay or idempotent retry', async () => 
   expect(f.calls[0].transportRetry).toBe(false)
 })
 test('local limit and server quota cannot trigger splitting', async () => {
-  const f = fixture({ status: -1, errno: 32004, member_hint: 'quota', agent_msg: 'exhausted' })
+  const f = fixture({
+    status: -1,
+    errno: 32004,
+    member_hint: 'quota',
+    agent_msg: 'exhausted',
+  })
+  await expect(
+    f.run('assistant.ask', { intent: 'summary', query: 'summarize' }),
+  ).rejects.toMatchObject({
+    options: { issues: [{ message: expect.stringContaining('Select files') }] },
+  })
   await expect(
     f.run('assistant.ask', { ...input, fids: Array(101).fill('x') }),
-  ).rejects.toMatchObject({ options: { upstream: { code: -1506 } } })
+  ).rejects.toMatchObject({
+    message: expect.stringMatching(/101.*100/),
+    options: { upstream: { code: -1506 } },
+  })
   await f.run('assistant.ask', input)
   await f.step()
   expect(await f.result()).toMatchObject({

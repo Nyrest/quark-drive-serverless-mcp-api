@@ -18,6 +18,8 @@ export interface Result {
   destinationLookedUp: boolean
   code?: number
   message?: string
+  stage?: 'submission' | 'polling' | 'timeout' | 'failed' | 'paused'
+  recovery?: string
   destinationOmitted: boolean
   savePath?: string
   notice?: ReturnType<typeof safeNotice>
@@ -66,13 +68,46 @@ async function run(ctx: JobContext, raw: unknown) {
       }
     }
     const savePath = clean(path, secrets)
+    const stage =
+      outcome === 'completed'
+        ? undefined
+        : s.payload
+          ? 'submission'
+          : outcome === 'unknown'
+            ? s.deadline && Date.now() >= s.deadline
+              ? 'timeout'
+              : 'polling'
+            : outcome
+    const fallback = {
+      submission:
+        outcome === 'unknown'
+          ? 'Save submission unconfirmed. 转存提交结果未知。'
+          : 'Save submission rejected. 转存提交失败。',
+      polling: 'Could not read save progress. 无法查询转存进度。',
+      timeout: 'Save polling timed out after 15 minutes. 转存查询已超时（15 分钟）。',
+      failed: 'Save task failed. 转存任务失败。',
+      paused: 'Quark paused the save. 夸克已暂停转存。',
+    }
     const message =
       outcome === 'completed' && s.mode === 'inc' && savePath
         ? `已将新增文件存入「${savePath}」`
-        : clean(task?.fail_msg || body?.agent_msg || body?.error_info || task?.msg, secrets)
+        : clean(
+            task?.fail_msg?.trim() || body?.agent_msg || body?.error_info || task?.msg,
+            secrets,
+          ) ||
+          (stage && fallback[stage])
     const taskId = s.taskId ?? task?.task_id
     const result: Result = {
       outcome,
+      stage,
+      ...(stage && stage !== 'paused'
+        ? {
+            recovery:
+              outcome === 'unknown'
+                ? 'Check the destination in Quark before another save. 请先在夸克核对转存位置。'
+                : 'Check the share and failed items in Quark. 请检查分享和未转存的项目。',
+          }
+        : {}),
       taskId,
       code,
       message,

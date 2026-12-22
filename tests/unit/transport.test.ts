@@ -143,7 +143,10 @@ test.each(['/open/v1/file/rename/batch', '/open/v1/dir/batch', '/open/v1/file/mo
     expect(fake.calls).toHaveLength(1)
   },
 )
-test.each<{ headers: Record<string, string>; expected: Record<string, string> }>([
+test.each<{
+  headers: Record<string, string>
+  expected: Record<string, string>
+}>([
   {
     headers: { range: 'bytes=0-', 'if-range': '"v1"' },
     expected: { range: 'bytes=0-', 'if-range': '"v1"' },
@@ -181,4 +184,17 @@ test('fatal auth and string codes do not replay', async () => {
     expect(result.authError).toBe(errno === 11000)
     expect(fake.calls).toHaveLength(1)
   }
+})
+
+test('detected host header applies only to upload start', async () => {
+  const fake = fakeQuark(Response.json({ status: 0 }), Response.json({ status: 0 }))
+  for (const route of ['/open/v1/file/upload_pre', path]) {
+    await request(
+      { path: route, method: 'POST', body: { agent_id: 'codex' } },
+      auth,
+      keys,
+      fake.send,
+    )
+  }
+  expect(fake.calls.map((call) => call.headers.get('X-Agent-ID'))).toEqual(['codex', 'quark-drive'])
 })

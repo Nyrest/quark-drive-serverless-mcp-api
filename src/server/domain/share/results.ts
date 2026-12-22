@@ -6,7 +6,7 @@ import { z } from 'zod'
 import type { OpContext } from '../../registry/operation'
 import { owner } from '../../registry/principal'
 import type { QuarkReply } from '../../quark/gateway'
-import { requireData, safeNotice } from '../../quark/envelope'
+import { requireData } from '../../quark/envelope'
 
 export const cliOptions = Object.fromEntries(
   ['--verbose', '--session-input', '--raw-query', '--session-id', '--skill-updated'].map((k) => [
@@ -16,9 +16,9 @@ export const cliOptions = Object.fromEntries(
 )
 
 export function clean(text?: string, secrets: string[] = []) {
-  if (!text) return text
+  if (typeof text !== 'string') return undefined
   if (
-    /(?:[?&](?:pwd|signature|token|auth_key|expires)=|(?:stoken|passcode|share_fid_token)\s*[:=])/i.test(
+    /bearer\s|qdm_|(?:token|signature|auth_key|credential|password|secret|expires|cookie|session|ticket|passcode|pwd)\s*[:=]|[?&#](?:sig|sign|auth|key|code)=/i.test(
       text,
     )
   )
@@ -30,18 +30,10 @@ export function clean(text?: string, secrets: string[] = []) {
 
 export function shareData<T>(reply: QuarkReply<T>, secrets: string[] = []) {
   const { body } = reply
-  try {
-    return requireData(
-      body.errno ? { ...reply, accepted: false, body: { ...body, status: -1 } } : reply,
-    )
-  } catch (e) {
-    if (e instanceof AppError) {
-      e.options.notice = safeNotice(body, secrets)
-      const message = clean(body.agent_msg || body.error_info, secrets)
-      if (e.options.upstream && message) e.options.upstream.message = message
-    }
-    throw e
-  }
+  return requireData(
+    body.errno ? { ...reply, accepted: false, body: { ...body, status: -1 } } : reply,
+    secrets,
+  )
 }
 export const jobFields = {
   status: z.enum(['running', 'paused', 'completed', 'failed', 'unknown']),

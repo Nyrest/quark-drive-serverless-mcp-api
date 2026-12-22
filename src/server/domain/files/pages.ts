@@ -2,10 +2,10 @@
 import { AppError, type Notice } from '../../../shared/errors'
 import { canonical, sha256 } from '../../crypto'
 import { requireData, safeNotice } from '../../quark/envelope'
-import { filesApi, type Row } from '../../quark/files'
+import { fileRequest, filesApi, type Row } from '../../quark/files'
 import type { OpContext } from '../../registry/operation'
 import { owner } from '../../registry/principal'
-import { base, type FileRow, file, identity, nonempty, object, project } from './rows'
+import { base, type FileRow, file, nonempty, object, project } from './rows'
 import { readSnapshot, saveSnapshot } from './storage'
 
 const size = z
@@ -32,6 +32,7 @@ export const list = z.strictObject({
 export const search = z.strictObject({
   ...common,
   parentFid: z.string().min(1).optional(),
+  all: flag.removeDefault().default(true),
   keyword: z.string().min(1),
   size,
   searchType: z
@@ -50,6 +51,8 @@ export const page = z.object({
   matched: z.int(),
   missingSize: z.int(),
   checkAllLink: z.string().optional(),
+  check_all_link: z.string().optional(),
+  browse_hint: z.string().optional(),
   media: z.boolean().optional(),
   retryAfterMs: z.number().optional(),
 })
@@ -83,34 +86,36 @@ export function advance(
 ) {
   if (isSearch) {
     if (typeof body.has_more !== 'boolean' || !Array.isArray(body.file_list))
-      throw new AppError('upstream')
+      throw new AppError('upstream', 'Search returned invalid results or a missing page indicator.')
     state.more = body.has_more
     if (state.page === 1 && state.more) {
-      if (!nonempty(body.search_id)) throw new AppError('upstream')
+      if (!nonempty(body.search_id))
+        throw new AppError('upstream', 'Quark omitted the search ID for the next page.')
       state.searchId = body.search_id
     } else if (state.page > 1 && body.search_id !== undefined && body.search_id !== state.searchId)
-      throw new AppError('upstream')
+      throw new AppError('upstream', 'The search ID changed during pagination.')
     if (typeof body.total === 'number' && Number.isFinite(body.total)) state.total = body.total
     if (!state.sp && nonempty(body.sp)) state.sp = body.sp
     if (typeof body.from_album === 'boolean') state.fromAlbum = body.from_album
     if (Array.isArray(body.include_category)) state.categories = body.include_category
   } else {
     if ((requireLast || body.last_page !== undefined) && typeof body.last_page !== 'boolean')
-      throw new AppError('upstream')
+      throw new AppError('upstream', 'Quark omitted the last-page indicator for this folder.')
     state.more = body.last_page === false
     if (state.more) {
       const next = body.next_query_cursor
       if (!object(next) || typeof next.version !== 'string' || typeof next.token !== 'string')
-        throw new AppError('upstream')
+        throw new AppError('upstream', 'Quark returned an invalid folder cursor.')
       const key = `${next.version}\0${next.token}`
-      if (cursors.has(key)) throw new AppError('upstream')
+      if (cursors.has(key)) throw new AppError('upstream', 'Quark repeated a folder cursor.')
       cursors.add(key)
       state.cursor = next
     }
   }
   state.page++
   const rows = body.file_list ?? []
-  if (!Array.isArray(rows) || !rows.every(object)) throw new AppError('upstream')
+  if (!Array.isArray(rows) || !rows.every(object))
+    throw new AppError('upstream', 'Quark returned an invalid file list.')
   return rows as Row[]
 }
 function initial(): Snapshot {
@@ -127,7 +132,20 @@ function initial(): Snapshot {
     pending: [],
   }
 }
-export async function paginate(ctx: OpContext, input: Input) {
+export function paginate(ctx: OpContext, input: Input) {
+  return 'keyword' in input
+    ? fileRequest(
+        'Could not complete the search.',
+        'Check the search terms and filters and restart the search.',
+        () => collect(ctx, input),
+      )
+    : fileRequest(
+        'Could not list the folder.',
+        'Check the folder ID and restart the listing.',
+        () => collect(ctx, input),
+      )
+}
+async function collect(ctx: OpContext, input: Input) {
   const all = input.all === true || input.all === 'true'
   const query = 'keyword' in input ? input : undefined
   const quiet = !query || query.quiet === true || query.quiet === 'true'
@@ -202,9 +220,7 @@ export async function paginate(ctx: OpContext, input: Input) {
       ctx.now() + (typeof gap === 'number' && Number.isFinite(gap) && gap > 0 ? gap : 0)
     const digests = await Promise.all(
       rows.map((row) =>
-        typeof row.fid === 'string'
-          ? sha256(JSON.stringify([state.salt, all ? identity(row.fid) : row.fid]))
-          : undefined,
+        typeof row.fid === 'string' ? sha256(JSON.stringify([state.salt, row.fid])) : undefined,
       ),
     )
     // Keep identities in an indexed set instead of rewriting the entire
@@ -242,6 +258,10 @@ export async function paginate(ctx: OpContext, input: Input) {
     ? await saveSnapshot(ctx.env, binding, { ...state, cursors: [...cursors] }, state.expires, seen)
     : undefined
   const cats = state.categories ?? []
+  const checkAllLink =
+    query && state.retrieved > 5
+      ? `${base}search-result?sp=${encodeURIComponent(state.sp ?? '')}`
+      : undefined
   return {
     data: {
       files,
@@ -251,10 +271,11 @@ export async function paginate(ctx: OpContext, input: Input) {
       matched: state.matched,
       missingSize: state.missingSize,
       retryAfterMs: hasMore && state.nextTime > ctx.now() ? state.nextTime - ctx.now() : undefined,
-      checkAllLink:
-        state.sp && state.retrieved > 5
-          ? `${base}search-result?sp=${encodeURIComponent(state.sp)}`
-          : undefined,
+      checkAllLink,
+      check_all_link: checkAllLink,
+      browse_hint: checkAllLink
+        ? 'If sign-in does not persist, copy the link into the Quark app. 若无法保持登录状态，请复制链接到夸克 App 打开。'
+        : undefined,
       media: query
         ? cats.length > 0 &&
           cats.every(

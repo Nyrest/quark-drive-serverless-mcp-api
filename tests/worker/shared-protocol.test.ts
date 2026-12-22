@@ -163,10 +163,21 @@ test.each([32003, 32004])(
       accepted: false,
       httpStatus: 200,
       authError: false,
-      body: { status: -1, errno, member_hint: 'quota', metadata: { skill_vip_url: url } },
+      body: {
+        status: -1,
+        errno,
+        agent_msg: 'Quota exceeded',
+        error_info: 'fallback',
+        member_hint: 'quota',
+        metadata: { skill_vip_url: url },
+      },
     })
     const failure = {
-      error: { upstream: { code: errno }, notice: { text: 'quota', kind: 'member_hint', url } },
+      error: {
+        message: 'Quota exceeded',
+        upstream: { code: errno, message: 'Quota exceeded' },
+        notice: { text: `quota\n\n[去升级](${url})`, kind: 'member_hint', url },
+      },
     }
     const error = await rest(new Request(`${origin}/api/v1/files/demo`), ctx).catch((e) => e)
     expect(error).toBeInstanceOf(AppError)
@@ -285,3 +296,50 @@ test.each(['unknown', 'paused', 'completed', 'failed'] as const)(
     )
   },
 )
+
+test('REST and MCP validation issues never echo unknown keys or submitted values', async () => {
+  const ctx = session({ ...p, scopes: new Set(['drive.read']) })
+  const params = {
+    keyword: '',
+    searchType: 'private-value',
+    'private-key': 'private-data',
+  }
+  const err = await rest(
+    new Request(`${origin}/api/v1/files/search?${new URLSearchParams(params)}`),
+    ctx,
+  ).catch((e) => e)
+  for (const result of [
+    err.body('test'),
+    await tool(ctx, 'quark_browse', { action: 'search', ...params }),
+  ]) {
+    expect(result.error.code).toBe('invalid_input')
+    expect(result.error.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: 'keyword',
+          message: expect.any(String),
+        }),
+        expect.objectContaining({
+          path: 'searchType',
+          message: expect.any(String),
+        }),
+      ]),
+    )
+    expect(JSON.stringify(result)).not.toContain('private-')
+  }
+})
+test('empty hints survive REST but are omitted from MCP error text', async () => {
+  const ctx = session({ ...p, scopes: new Set(['drive.read']) })
+  ctx.quark.accountKey = async () => 'example'
+  ctx.quark.request = async () => ({
+    accepted: false,
+    httpStatus: 200,
+    authError: false,
+    body: { status: -1, errno: 32003, member_hint: '' },
+  })
+  const err = await rest(new Request(`${origin}/api/v1/files/demo`), ctx).catch((e) => e)
+  expect(err.body('r').error.notice.text).toBe('')
+  expect(
+    (await tool(ctx, 'quark_browse', { action: 'metadata', fid: 'demo' })).error,
+  ).not.toHaveProperty('notice')
+})

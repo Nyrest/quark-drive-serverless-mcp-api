@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import uuid
@@ -21,11 +22,30 @@ BLOCK = 4 * CHUNK
 def name_for(name):
     name = re.split(r'[/\\]', name)[-1]
     name = re.sub(r'[\x00-\x1f<>:"/\\|?*\x7f\u202a-\u202e\u2066-\u2069]', '_', name)
-    name = name.encode()[:180].decode('utf8', 'ignore').strip(' .') or 'download'
+    name = name.strip(' .') or 'download'
     if re.fullmatch(r'(?i:con|aux|prn|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)',
                     name.split('.')[0].rstrip()):
         name = '_' + name
-    return name
+    return limited_name(name)
+
+
+def limited_name(name, suffix=''):
+    encoding = 'utf-16-le' if os.name == 'nt' else 'utf8'
+    limit = 510 if os.name == 'nt' else 255
+    room = limit - len(suffix.encode(encoding))
+    if room <= 0:
+        return limited_name(name, suffix.partition(')')[0] + ')')
+    return name.encode(encoding)[:room].decode(encoding, 'ignore').rstrip(' .') + suffix
+
+
+def destination(folder, name, overwrite):
+    target = folder / name
+    path = target
+    index = 0
+    while not overwrite and os.path.lexists(path):
+        index += 1
+        path = folder / limited_name(target.stem, f' ({index})' + target.suffix)
+    return path
 
 
 def fingerprint(path):
@@ -52,10 +72,42 @@ def fresh(grant, margin=0):
 
 
 def outcome(record):
-    row = dict(jobId=record['id'], status=record['status'])
+    row = dict(jobId=record['id'], recordId=record['id'], status=record['status'],
+               fileName=record['name'], size=record['size'], directory=record['directory'])
+    row.update({k: record[k] for k in ('name', 'fid', 'instant', 'fullPath') if k in record})
     if record['direction'] == 'upload':
-        row.update({k: record[k] for k in ('name', 'fid') if record.get(k)})
+        row.update(fileSize=record['size'], instantUpload=record.get('instant', False))
+        if record.get('fid'):
+            row['fileId'] = record['fid']
     return row
+
+
+def progress_event(client, amount, size, terminal=False):
+    batch = getattr(client, 'batch', None)
+    current, total = (batch['done'] + amount, batch['total']) if batch else (amount, size)
+    percent = (200 * current + total) // (2 * total) if total else (100 if terminal else 0)
+    print(json.dumps(dict(bytes=amount, size=size, current=current, total=total, percent=percent)),
+          file=sys.stderr, flush=True)
+    if batch and terminal:
+        batch['done'] = current
+
+
+@contextmanager
+def track(job):
+    try:
+        yield
+    except (KeyboardInterrupt, Error, OSError) as exc:
+        uncertain = isinstance(exc, Error) and exc.code in (
+            'network', 'missing_etag', 'outcome_unknown', 'inspect_destination', 'finish_pending',
+            'publish_unconfirmed', 'completion_pending', 'transfer_cancelled', 'account_changed',
+            'size_changed', 'transfer_changed', 'job_mismatch', 'unsafe_path')
+        if not uncertain and job.s.get('phase') not in ('published', 'publishing', 'completed', 'success'):
+            status = 'paused' if isinstance(exc, KeyboardInterrupt) else 'failed'
+            try:
+                job.c.api(job.remote + '/progress', dict(status=status, transferred=job.amount))
+            except (Error, OSError, ValueError):
+                pass  # Keep the original failure and the local phase for reconciliation.
+        raise
 
 
 class Job:
@@ -65,10 +117,16 @@ class Job:
         self.local = state_path(client, self.id)
         self.remote = '/transfers/' + self.id
         self.upload = '/uploads/' + self.id
+        self.amount = record.get('transferred', 0)
         self.tick = time.monotonic()
         self.put_proxy = set()
         self.grant = None
         self.direct = True
+        self.s = {}
+        with track(self):
+            self.restore(client, record, path, directory, overwrite, restarted)
+
+    def restore(self, client, record, path, directory, overwrite, restarted):
         if self.local.exists():
             self.s = json.loads(self.local.read_text('utf8'))
             require(self.s['origin'] == client.origin and self.s['size'] == record['size']
@@ -77,13 +135,14 @@ class Job:
             if path:
                 self.relink(path)
             if directory is not None:
-                self.check_directory(directory)
+                self.check_directory(directory, overwrite)
         else:
             self.s = dict(origin=client.origin, direction=record['direction'],
                           size=record['size'], extents={})
             if record['direction'] == 'upload':
                 require(path, 'provide_file')
                 self.path = Path(path).absolute()
+                require(self.path.is_file() and not self.path.is_symlink(), 'source_changed')
                 stamp = fingerprint(self.path)
                 require(stamp[0] == record['size'] and
                         record.get('mtimeMs', stamp[1] // 1000000) == stamp[1] // 1000000,
@@ -92,12 +151,8 @@ class Job:
             else:
                 folder = Path(directory or 'downloads').resolve()
                 folder.mkdir(parents=True, exist_ok=True)
-                target = folder / name_for(clean(record['name'], client.token))
-                self.path = target
-                index = 0
-                while not overwrite and os.path.lexists(self.path):
-                    index += 1
-                    self.path = target.with_name(f'{target.stem} ({index}){target.suffix}')
+                name = name_for(clean(record['name'] or record['fid'], client.token))
+                self.path = destination(folder, name, overwrite)
                 self.s.update(overwrite=overwrite, restarted=restarted)
             self.s.update(path=str(self.path))
             self.save('created')
@@ -109,20 +164,50 @@ class Job:
         require(self.s == clean(self.s, self.c.token), 'unsafe_state')
         atomic(self.local, self.s)
 
-    def check_directory(self, directory):
-        if self.path.parent != Path(directory).resolve():
-            raise Error('output_mismatch', recovery='Omit --output to keep the original download directory. 请省略 --output，继续使用原下载目录。')
+    def check_directory(self, directory, overwrite=False):
+        folder = Path(directory).resolve()
+        if self.path.parent == folder:
+            return
+        if self.s['phase'] in ('published', 'completed') or self.matches_verified(self.path):
+            return  # Already saved. Only the final service acknowledgement remains.
+        folder.mkdir(parents=True, exist_ok=True)
+        target = destination(folder, self.path.name, overwrite)
+        changes = dict(path=str(target), overwrite=overwrite)
+        old = None
+        if self.s.get('partialIdentity'):
+            old = self.partial_path()
+            new = folder / ('.' + uuid.uuid4().hex + '.partial')
+            with old.open('rb') as src:
+                st = os.fstat(src.fileno())
+                require(st.st_nlink == 1 and self.s['partialIdentity'] == [st.st_dev, st.st_ino],
+                        'unsafe_path')
+                with new.open('xb') as dst:
+                    shutil.copyfileobj(src, dst, CHUNK)
+                    dst.flush()
+                    os.fsync(dst.fileno())
+                    info = os.fstat(dst.fileno())
+            changes.update(partialName=new.name, partialIdentity=[info.st_dev, info.st_ino])
+            if self.s.get('publishedIdentity'):
+                changes['publishedIdentity'] = [info.st_dev, info.st_ino, info.st_size]
+        self.save(self.s['phase'], **changes)
+        self.path = target
+        if old and not old.is_symlink() and os.path.samestat(st, old.stat()):
+            old.unlink()
 
     def relink(self, path):
         candidate = Path(path).absolute()
-        if self.path == candidate:
+        if self.path == candidate and candidate.is_file() and fingerprint(candidate) == self.s['stamp']:
             return
         saved = self.s.get('digests') or {}
-        if not saved.get('md5') or not saved.get('sha1'):
-            raise Error('insufficient_checkpoint', recovery='No complete digests were saved. Restore the original file or start a new upload. 断点中没有完整摘要，请恢复原文件或重新上传。')
         require(candidate.is_file() and not candidate.is_symlink(), 'source_changed')
         stamp = fingerprint(candidate)
         require(stamp[0] == self.s['size'], 'source_changed')
+        if not saved.get('md5') or not saved.get('sha1'):
+            if candidate.name != self.path.name or stamp[1] // 1000000 != self.s['stamp'][1] // 1000000:
+                raise Error('source_changed', recovery='Without digests, select the same filename, size and modification time. 摘要不全时请选择同名、同大小且修改时间一致的文件。')
+            self.save(self.s['phase'], path=str(candidate), stamp=stamp, partSize=None)
+            self.path = candidate
+            return
         md5, sha1 = hashlib.md5(), hashlib.sha1()
         with candidate.open('rb') as f:
             for data in chunks(f, stamp[0]):
@@ -146,6 +231,7 @@ class Job:
         return result
 
     def progress(self, amount, complete=False):
+        self.amount = amount
         if not complete and time.monotonic() - self.tick < 1:
             return
         values = dict(transferred=amount)
@@ -155,7 +241,7 @@ class Job:
         self.tick = time.monotonic()
         require(record['status'] != 'cancelled', 'transfer_cancelled')
         require(not complete or record['status'] == 'completed', 'completion_pending')
-        print(json.dumps({'bytes': amount, 'size': self.size}), file=sys.stderr, flush=True)
+        progress_event(self.c, amount, self.size, complete)
 
     def scan(self, part_size, on_part=None):
         self.check()
@@ -302,6 +388,7 @@ class Job:
 
     def reconcile(self):
         phase = self.s['phase']
+        rejected = self.r['status'] == 'failed' and not self.r.get('recovery')
         self.r = self.c.api(self.remote + '/resume', {})['data']
         require(self.r['status'] != 'cancelled', 'transfer_cancelled')
         if self.r['direction'] == 'upload' and not self.r.get('attempt') and self.r['status'] != 'success':
@@ -309,12 +396,18 @@ class Job:
                 self.save('discarded', pending=[], sent=0, preSubmitted=False)
                 return
             # These local phases precede the first possible dispatch of pre.
-            if self.s.get('preSubmitted') or phase not in (
+            if rejected:
+                self.save('resumed', preSubmitted=False)
+            elif self.s.get('preSubmitted') or phase not in (
                     'created', 'hashing', 'hashed', 'start', 'start_ok', 'discarded', 'resumed'):
                 raise Error('inspect_destination')
         self.save('resumed')
 
     def run_upload(self, workers, resume=False):
+        with track(self):
+            return self.finish_upload(workers, resume)
+
+    def finish_upload(self, workers, resume):
         self.check()
         if resume:
             self.reconcile()
@@ -330,14 +423,14 @@ class Job:
                     group = tuple(self.s.get('pending', []))
                     i = attempts.get(group, 0)
                     if (i >= 3 or err.details.get('upstreamCode') in (32003, 32004) or
-                            err.code not in ('expired', 'put_failed', 'missing_etag', 'network',
-                                             'finish_pending') and err.details.get('upstreamCode') != 43006):
+                            err.code not in ('expired', 'put_failed') and err.details.get('upstreamCode') != 43006):
                         raise
                     attempts[group] = i + 1
                     backoff(i)
                     self.reconcile()
         self.check()
         self.save('success')
+        progress_event(self.c, self.size, self.size, True)
         return dict(outcome(self.r), instant=self.r.get('instant', False))
 
     def authorize(self):
@@ -537,7 +630,8 @@ class Job:
 
     def run_download(self, workers, resume=False):
         try:
-            return self.finish_download(workers, resume)
+            with track(self):
+                return self.finish_download(workers, resume)
         except Error as error:
             if error.code != 'transfer_cancelled':
                 raise
@@ -552,6 +646,8 @@ class Job:
             raise Error('transfer_cancelled')
         recovering = phase in ('verified', 'publishing', 'published', 'completed')
         require(recovering or self.r['status'] != 'publishing', 'original_checkpoint_required')
+        if resume and recovering and self.r['status'] in ('paused', 'failed'):
+            self.r = self.c.api(self.remote + '/resume', {})['data']
         if resume and not recovering:
             self.reconcile()
             if not self.s.get('validator'):
@@ -572,4 +668,4 @@ class Job:
         if self.s['phase'] != 'completed':
             self.progress(self.size, True)
             self.save('completed')
-        return dict(jobId=self.id, status='completed', path=str(self.path))
+        return dict(outcome(self.r), status='completed', path=str(self.path), filePath=str(self.path))

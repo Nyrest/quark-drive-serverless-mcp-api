@@ -1,6 +1,7 @@
 ﻿import { AppError } from '../../shared/errors'
 import { seal, unseal } from '../crypto'
 import type { Env } from '../env'
+import { loginResult } from '../quark/account'
 import type { Credentials } from '../quark/client'
 import type { AccountStatus } from '../quark/gateway'
 
@@ -17,6 +18,7 @@ export interface Binding {
   page?: string
   error?: string
   upstreamCode?: number
+  skill_vip_url?: string
   approval?: string
 }
 export type Grant = Credentials & { refreshExpiresAt?: number | null }
@@ -174,9 +176,21 @@ export class AccountState {
         )
     })
   }
-  async status(): Promise<AccountStatus> {
-    const { generation, grant } = await this.get()
+  async status(): Promise<AccountStatus & Partial<ReturnType<typeof loginResult>>> {
+    const state = await this.get()
+    const { generation, grant, binding } = state
+    const connected =
+      grantHealth(grant, this.now()).phase === 'connected' && binding?.phase === 'connected'
+    const completion =
+      connected && binding.approval
+        ? loginResult(
+            (await this.snapshot(state)).data.userId,
+            binding.approval,
+            binding.skill_vip_url,
+          )
+        : undefined
     return {
+      ...completion,
       generation,
       phase: grantHealth(grant, this.now()).phase,
       lastError: grant?.lastError ?? null,

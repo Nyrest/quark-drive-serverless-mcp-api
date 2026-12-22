@@ -33,7 +33,8 @@ export const file = z.object({
   size: scalar,
   includeItems: scalar,
   file_type: scalar,
-  format_type: scalar,
+  format_type: z.unknown().optional(),
+  full_path: z.unknown().optional(),
   obj_category: scalar,
   created_at: scalar,
   updated_at: scalar,
@@ -61,10 +62,37 @@ export const file = z.object({
 })
 export type FileRow = z.infer<typeof file>
 export const base = 'https://pan.quark.cn/open/v1/oauth/agent#/skill-'
+// Preserve Quark's nested metadata without forwarding credential fields or signed links.
+function metadata(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(metadata)
+  if (object(value))
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(
+          ([key]) =>
+            !/token|signature|password|passcode|cookie|secret|credential|authorization|auth_code|page_code/i.test(
+              key,
+            ),
+        )
+        .map(([key, entry]) => [key, metadata(entry)]),
+    )
+  if (
+    typeof value === 'string' &&
+    /https?:|bearer\s|qdm_|(?:token|signature|cookie|secret|credential|password|auth_key)\s*[:=]/i.test(
+      value,
+    )
+  )
+    return '[redacted]'
+  return value
+}
 export function project(raw: Row, search?: { sp?: string }) {
   const row: Row = {}
   for (const [key, schema] of Object.entries(file.shape)) {
     const value = key === 'includeItems' ? raw.include_items : raw[key]
+    if ((key === 'full_path' || key === 'format_type') && value !== undefined) {
+      row[key] = metadata(value)
+      continue
+    }
     if (value == null || key === 'check_link' || key === 'ancestors') continue
     const result = schema.safeParse(value)
     if (result.success) row[key] = result.data
@@ -89,8 +117,8 @@ export function project(raw: Row, search?: { sp?: string }) {
   if (search && nonempty(row.fid)) {
     const fid = encodeURIComponent(row.fid)
     if (row.file_type === '0') row.check_link = `${base}sub-file-list?fid=${fid}`
-    else if (search.sp)
-      row.check_link = `${base}search-result?sp=${encodeURIComponent(search.sp)}&preview_fid=${fid}`
+    else
+      row.check_link = `${base}search-result?sp=${encodeURIComponent(search.sp ?? '')}&preview_fid=${fid}`
   }
   return row as FileRow
 }

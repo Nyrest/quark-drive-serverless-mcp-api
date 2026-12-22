@@ -14,6 +14,8 @@ original_init = Job.__init__
 
 
 def stop(here):
+    if point == 'interrupt-' + here:
+        raise KeyboardInterrupt
     if point == here:
         os._exit(91)
 

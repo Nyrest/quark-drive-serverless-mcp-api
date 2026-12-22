@@ -221,3 +221,16 @@ test('album polling can resume without a second charge', async () => {
   expect(sent[1].body).toEqual({ task_id: 't', get_process_msg: true })
   expect(sent[2]).toEqual(sent[1])
 })
+
+test('album input errors explain what to provide', async () => {
+  const { call } = fixture()
+  for (const [op, field] of [
+    ['album.start', 'photos'],
+    ['album.confirm', 'jobId'],
+  ])
+    await expect(
+      call(op, { ...(op === 'album.confirm' && { mode: 'copy' }) }),
+    ).rejects.toMatchObject({
+      options: { issues: [{ message: expect.stringContaining(field) }] },
+    })
+})

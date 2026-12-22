@@ -4,7 +4,7 @@ import { AppKeys } from '../quark/app-keys'
 import { expiry, field, identity, pageRequest, rotatePath, unbindUrl } from '../quark/auth'
 import { bundled } from '../quark/bundled.server'
 import { publicOperation, request, revokePath } from '../quark/client'
-import { requireData } from '../quark/envelope'
+import { requireData, safeMessage } from '../quark/envelope'
 import type { QuarkReply, RequestSpec } from '../quark/gateway'
 import type { FetcherFn } from '../quark/hosts'
 import { AccountState, grantHealth, type Snapshot, type State } from './account-state'
@@ -29,6 +29,8 @@ export interface Removal {
   removed: boolean
   upstreamCode?: number
   error?: string
+  message?: string
+  recovery?: string
 }
 
 export class AccountEngine extends AccountState {
@@ -162,6 +164,7 @@ export class AccountEngine extends AccountState {
     if (!publicOperation(spec)) throw new AppError('invalid_input')
     let snap: Snapshot | undefined
     let pendingWrite = false
+    let transportLost = false
     try {
       const reply = await request(
         spec,
@@ -190,7 +193,12 @@ export class AccountEngine extends AccountState {
           await this.guard(snap, !!prepared)
           // From this point a lost reply cannot establish that the write failed.
           pendingWrite = !(spec.transportRetry ?? spec.method === 'GET')
-          return this.send(url, init)
+          try {
+            return await this.send(url, init)
+          } catch (error) {
+            transportLost = !(error instanceof AppError)
+            throw error
+          }
         },
         undefined,
         prepared?.headers,
@@ -204,6 +212,12 @@ export class AccountEngine extends AccountState {
       }
       return reply
     } catch (error) {
+      if (
+        pendingWrite &&
+        spec.path === '/open/v1/file/rename/batch' &&
+        (transportLost || ['TimeoutError', 'AbortError'].includes((error as Error)?.name))
+      )
+        throw new AppError('upstream', 'Rename submission interrupted.')
       if (pendingWrite) throw new AppError('outcome_unknown')
       throw error
     }
@@ -238,15 +252,17 @@ export class AccountEngine extends AccountState {
     }
     if (this.active) await this.active.promise
     const state = await this.change((s) => {
-      if (!s.grant) throw new AppError('disconnected')
+      if (!s.grant) return
       if (s.grant.intent || (expected !== undefined && s.generation !== expected))
         throw new AppError('conflict')
       s.grant.intent = 'revocation'
       delete s.binding
       return s
     })
+    if (!state) return { revoked: false, removed: false }
     let revoked = false
     let upstreamCode: number | undefined
+    let message: string | undefined
     try {
       const { data } = await this.snapshot(state, undefined, true)
       const r = await this.authRequest(
@@ -260,7 +276,16 @@ export class AccountEngine extends AccountState {
         state,
       )
       revoked = r.body.status === 0
-      if (!revoked) upstreamCode = typeof r.body.errno === 'number' ? r.body.errno : r.httpStatus
+      if (!revoked) {
+        upstreamCode = typeof r.body.errno === 'number' ? r.body.errno : r.httpStatus
+        message = safeMessage(r.body, [
+          data.accessToken,
+          data.refreshToken ?? '',
+          data.clientToken ?? '',
+        ])
+        if (message === 'Quark rejected the request.')
+          message = 'Quark declined to revoke this device.'
+      }
     } catch {
       /* The outcome is unknown. Preserve local access for reconciliation. */
     }
@@ -275,7 +300,16 @@ export class AccountEngine extends AccountState {
             upstreamCode === undefined ? 'revocation_uncertain' : 'revocation_failed'
           s.grant.upstreamCode = upstreamCode
         }
-        return { revoked, removed: revoked, upstreamCode, error: s.grant?.lastError }
+        return {
+          revoked,
+          removed: revoked,
+          upstreamCode,
+          error: s.grant?.lastError,
+          ...(!revoked && {
+            message: message ?? 'Could not confirm revocation.',
+            recovery: 'Check this device in Quark Drive authorization management.',
+          }),
+        }
       })
     } catch {
       return { revoked, removed: false, upstreamCode, error: 'cleanup_uncertain' }

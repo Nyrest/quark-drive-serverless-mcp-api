@@ -74,6 +74,8 @@ export async function confirmOperation(
     op.id === 'account.decommission'
       ? unwrap(await ctx.env.ACCOUNT.getByName('account').decommissionIdentity())
       : undefined
+  // Nothing is connected, so there is nothing to approve.
+  if (op.id === 'account.decommission' && !stored) return ctx
   const accountKey = stored?.key ?? (await liveAccount(ctx))
   // Keep legacy handlers that ask the gateway for the key on the same snapshot.
   const pinned: OpContext = {

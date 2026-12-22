@@ -1,6 +1,27 @@
 import type { QuarkGateway, Envelope } from './gateway'
 import type { Row } from './files'
-export type ResponseBody = Envelope<Row> & { code?: number }
+export type ResponseBody = Envelope<Row> & {
+  code?: number
+  msg?: string
+  hint?: string
+}
+export function diagnostic(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) return undefined
+  return /https?:|[\r\n]|bearer\s|qdm_|authorization|x-pan-|(?:token|signature|auth_key|password|passcode|pwd|cookie|expires|secret|ticket|session|credential)\s*[:=]/i.test(
+    value,
+  )
+    ? '[redacted]'
+    : value.slice(0, 512)
+}
+export function details(res: ResponseBody, api_path?: string) {
+  return {
+    source: business(res) === undefined ? 'local' : 'server',
+    api_path,
+    req_id: diagnostic(res.req_id ?? res.reqId),
+    msg: diagnostic(res.error_info || res.msg || res.agent_msg || res.errorInfo),
+    hint: diagnostic(res.hint ?? res.data?.hint),
+  }
+}
 export function business(response: ResponseBody) {
   return response.errno ?? response.code ?? (response.status === 0 ? 0 : undefined)
 }

@@ -83,14 +83,24 @@ function fake(size: number) {
     },
     async request<T>(spec: RequestSpec) {
       if (spec.accountKey !== 'account') throw new AppError('account_changed')
+      if (spec.path === '/open/v1/file/info') {
+        expect(spec.query).toMatchObject({ fetch_full_path: 1 })
+        return response({
+          full_path: [{ file_name: 'Inbox' }],
+        }) as QuarkReply<T>
+      }
       calls.push(spec)
       const reply = replies.shift()
       if (!reply) throw new Error('Unexpected upstream operation')
       return reply as QuarkReply<T>
     },
   }
-  async function create() {
-    const { jobId: id } = await createUpload(ctx, { name: 'one.txt', size })
+  async function create(agentId?: 'codex') {
+    const { jobId: id } = await createUpload(ctx, {
+      name: 'one.txt',
+      size,
+      agentId,
+    })
     const { challengeId, seed1 } = await challenge(ctx, id)
     const code = btoa('x'.repeat(Math.min(size, 8)))
     const input = {
@@ -132,9 +142,11 @@ test.each([0, 10485760, P, 104857601])(
       status: 'success',
       instant: true,
       destination: 'chosen by Quark',
+      fullPath: '夸克网盘/Inbox',
     })
     const body = prepare.mock.calls[0][1]
     expect(body).not.toHaveProperty('pdir_fid')
+    expect(body.agent_id).toBe('quark-drive')
     if (size <= 10485760)
       expect(body).toMatchObject({
         ...digests,
@@ -156,7 +168,7 @@ test('only uploads may use the Aliyun buckets that belong to Quark', async () =>
     'ccp-sz3-sz-1500000000.example.aliyuncs.com',
     'a.ccp-sz3-sz-1500000000.oss-cn-shenzhen.aliyuncs.com',
   ])
-    await expect(allowedUrl(new URL('https://' + host), env.DB, true)).rejects.toMatchObject({
+    await expect(allowedUrl(new URL(`https://${host}`), env.DB, true)).rejects.toMatchObject({
       code: 'storage_host_unapproved',
     })
 })
@@ -165,8 +177,15 @@ test('an upload Quark cannot place asks for a folder instead of choosing one', a
   const proof = await create()
   const refused = response(null, 14001)
   refused.body.error_info = '参数错误: [upload dir blank]'
+  refused.body.member_hint = ''
   prepare.mockResolvedValueOnce(refused)
-  await expect(pre(ctx, proof)).rejects.toMatchObject({ code: 'destination_required' })
+  await expect(pre(ctx, proof)).rejects.toMatchObject({
+    code: 'destination_required',
+    options: {
+      upstream: { code: 14001, message: refused.body.error_info },
+      notice: { text: '' },
+    },
+  })
   expect(prepare).toHaveBeenCalledOnce()
   expect(await get(ctx, proof.id)).toMatchObject({
     status: 'failed',
@@ -208,7 +227,12 @@ test('form upload persists its quoted ETag, double finish and deletion stay loca
   await acknowledge(ctx, { ...task, parts: [{ n: 1, etag: '"ok"' }] })
   replies.push(response(done))
   const first = await finish(ctx, task)
-  expect(first.status).toBe('success')
+  expect(first).toMatchObject({
+    status: 'success',
+    current: 0,
+    total: 0,
+    percent: 100,
+  })
   expect(await finish(ctx, task)).toEqual(first)
   expect(calls[0].body).toMatchObject({ part_info_list: [{ part_number: 1, etag: '"ok"' }] })
   await local(ctx, task.id, true)
@@ -925,10 +949,11 @@ test('upload notices surface only at completion, with safe upgrade URL', async (
   prepare.mockResolvedValueOnce(reply)
   const result = await execute(operation('pre'), ctx, proof)
   expect(result.notice).toMatchObject({
-    text: 'Upgrade storage',
+    text: 'Upgrade storage\n\n[去升级](https://pan.quark.cn/upgrade?from=drive)',
     url: 'https://pan.quark.cn/upgrade?from=drive',
   })
   expect((await execute(operation('list'), ctx, {})).notice).toBeUndefined()
+  expect((await execute(operation('resume'), ctx, { id: proof.id })).notice).toBeUndefined()
 })
 test.each([32003, 32004])(
   'quota error %i retains its hint without a credential-bearing link',
@@ -945,7 +970,11 @@ test.each([32003, 32004])(
       e.body('request'),
     )
     expect(err).toMatchObject({
-      error: { upstream: { code: errno }, notice: { text: 'Review your limits' } },
+      error: {
+        upstream: { code: errno },
+        notice: { text: 'Review your limits' },
+        recovery: expect.stringContaining(errno === 32003 ? 'space' : 'single-file'),
+      },
     })
     expect(JSON.stringify(err)).not.toContain('fixture')
   },
@@ -1048,4 +1077,57 @@ test('upload failure preserves a safe server message and redacts echoed proof in
   const err = await execute(operation('pre'), ctx, proof).catch((e: AppError) => e.body('request'))
   expect(err).toMatchObject({ error: { upstream: { code: 32003, message: 'Increase storage' } } })
   expect(JSON.stringify(err)).not.toContain(proof.seed1)
+})
+
+test('upload host is validated and kept through proof preparation', async () => {
+  const { ctx, create, prepare } = fake(1)
+  await expect(
+    execute(operation('create_upload'), ctx, {
+      name: 'a',
+      size: 1,
+      agentId: 'fake',
+    }),
+  ).rejects.toMatchObject({ code: 'invalid_input' })
+  const proof = await create('codex')
+  prepare.mockResolvedValueOnce(response(done))
+  await pre(ctx, proof)
+  expect(prepare.mock.calls[0][1]).toMatchObject({ agent_id: 'codex' })
+})
+
+test('failed and paused transitions bypass throttling and remain resumable', async () => {
+  const { ctx, create } = fake(2)
+  ctx.principal.id = crypto.randomUUID()
+  const { id } = await create()
+  await create()
+  await progress(ctx, { id, transferred: 1 })
+  for (const status of ['paused', 'failed'] as const) {
+    expect(await progress(ctx, { id, transferred: 1, status })).toMatchObject({
+      status,
+      current: 1,
+      total: 2,
+      percent: 50,
+    })
+    expect((await execute(operation('list'), ctx, { state: status, limit: 1 })).data).toMatchObject(
+      { totalCount: 1 },
+    )
+    expect((await resume(ctx, id)).status).toBe('pending')
+  }
+  expect(
+    (await execute(operation('list'), ctx, { direction: 'upload', limit: 1 })).data,
+  ).toMatchObject({ totalCount: 2 })
+  expect((await execute(operation('delete_record'), ctx, { id })).data).toEqual({
+    deleted: true,
+    recordId: id,
+  })
+})
+
+test('download lookup falls back to fid and keeps a safe explanation', async () => {
+  const { ctx, replies } = fake(0)
+  const err = response(null, 12345)
+  err.body.agent_msg = 'File has expired'
+  replies.push(response({ size: 1, download_url: 'https://storage.quark.cn/file' }), err)
+  expect((await createDownload(ctx, 'abc')).record.name).toBe('abc')
+  await expect(createDownload(ctx, 'abc')).rejects.toMatchObject({
+    options: { upstream: { code: 12345, message: 'File has expired' } },
+  })
 })

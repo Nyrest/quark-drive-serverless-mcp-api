@@ -5,7 +5,7 @@ import { bindingDigest } from '../../registry/confirmations'
 import { defineOperation, type OpContext } from '../../registry/operation'
 import { cliOptions } from '../files'
 import { readSnapshot, saveSnapshot } from '../files/storage'
-import { batch, plan, preview } from './plan'
+import { batch, plan, previewRequest, validate, rework } from './plan'
 import {
   begin,
   failure,
@@ -86,7 +86,7 @@ async function bind(ctx: OpContext, input: { batchId: string }, revert = false) 
     return revert
       ? {
           plan: facts(s.record.approved),
-          count: s.record.forward?.total,
+          count: s.record.approved?.total ?? s.record.forward?.total,
           status: s.record.forward?.status,
         }
       : facts(s.record.draft)
@@ -112,7 +112,8 @@ function current(record: RecordData) {
 }
 async function result({ record, batchId, ctx, store }: Session, cached = false, offset = 0) {
   const op = current(record)
-  const { total, successCount, failureId, ...rest } = op
+  const { total: reported, successCount, failureId, ...rest } = op
+  const total = op.kind === 'RENAME' ? (record.approved?.total ?? reported) : reported
   const failures = failureId
     ? await readSnapshot<z.infer<typeof failure>[]>(ctx.env, store.binding, failureId)
     : []
@@ -215,13 +216,23 @@ export const operations = [
       description:
         '按顺序提供文件标识、原名、新名及已知的父目录。解决冲突后展示数量和示例并征求确认。遇到 14001 请沿用原批次号。每批最多执行 5000 项，完成后须再次确认余项。大批量请使用 REST。',
     },
-    input: preview,
-    output: details,
+    input: previewRequest,
+    output: z.union([details, rework]),
     rest: { method: 'POST', path: '/rename/preview' },
     mcp: { tool: 'quark_rename_read', action: 'preview' },
     skill: ['files.rename'],
     skillOptions: renameOptions,
-    async run(ctx, input) {
+    async run(ctx, raw) {
+      const input = validate(raw)
+      if ('result_status' in input) {
+        const offset = Number(raw.cursor ?? 0)
+        const end = offset + 100
+        return {
+          data: { ...input, errors: input.errors.slice(offset, end) },
+          nextCursor: end < input.error_count ? String(end) : undefined,
+        }
+      }
+      if (raw.cursor) throw new AppError('invalid_input')
       const { items, digest, summary, counts } = await plan(input)
       const batchId = input.batchId?.toLowerCase() ?? hex(crypto.getRandomValues(new Uint8Array(8)))
       const data = { batchId, ...counts, askBeforeNext: counts.remaining > 0 }
@@ -283,11 +294,10 @@ export const operations = [
     id: 'rename.resume',
     summary: 'Resume a rename or revert',
     description:
-      'Resume polling an accepted task after a pause. Only a batch without a task ID is limited to one explicit retry. Check the drive first if the outcome is uncertain.',
+      'Resume polling an accepted task after a pause. Without a task ID, resume the same batch only on explicit request.',
     zh: {
       summary: '继续重命名或撤销',
-      description:
-        '继续查询已受理任务的进度。仅无任务标识的批次限手动重试一次。结果不明时请先核对网盘。',
+      description: '继续查询已受理任务的进度。没有任务标识时，仅按用户明确要求继续原批次。',
     },
     input: byId,
     output,
@@ -354,14 +364,14 @@ export const operations = [
       const record = selections.get(input)?.record
       if (!record) return stale
       check(record.forward?.status === 'success')
-      return `Undo the rename of up to ${record.forward.total} items? 撤销最多 ${record.forward.total} 项重命名？`
+      return `Undo the rename of up to ${record.approved?.total ?? record.forward.total} items? 撤销最多 ${record.approved?.total ?? record.forward.total} 项重命名？`
     },
     async run(ctx, input) {
       const s = selected(ctx, input)
       const r = s.record
       check(r.forward?.status === 'success')
       if (r.revert) return result(s, terminal(r.revert))
-      r.revert = begin('REVERT', r.forward.total, ctx.now())
+      r.revert = begin('REVERT', r.approved?.total ?? r.forward.total, ctx.now())
       return schedule(s, r.revert)
     },
   }),

@@ -74,12 +74,11 @@ export const jobs: JobHandler[] = [
               // error received from Quark is handled separately in update().
               op.unsent = !op.taskId
             } else if (
-              op.taskId &&
-              ((e instanceof AppError && e.code === 'upstream' && !e.options.upstream) ||
-                ['AbortError', 'TimeoutError'].includes((e as Error)?.name) ||
-                ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'EPIPE', 'EHOSTUNREACH'].includes(
-                  (e as { code: string })?.code,
-                ))
+              (e instanceof AppError && e.code === 'upstream' && !e.options.upstream) ||
+              ['AbortError', 'TimeoutError'].includes((e as Error)?.name) ||
+              ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'EPIPE', 'EHOSTUNREACH'].includes(
+                (e as { code: string })?.code,
+              )
             ) {
               op.status = 'paused'
               op.reason = 'NETWORK_UNKNOWN'
@@ -91,22 +90,24 @@ export const jobs: JobHandler[] = [
             if (failures?.length)
               op.failureId = await saveSnapshot(ctx.env, store.binding, failures, null)
           }
+          // Persist the allowance before the next alarm. A replay after a crash
+          // still cannot infer whether the interrupted dispatch reached Quark.
+          if (
+            !op.taskId &&
+            !op.retries &&
+            ['NETWORK_UNKNOWN', 'SYSTEM_EXECUTION_ERROR', 'REQUEST_TIMEOUT'].includes(
+              op.reason ?? '',
+            )
+          ) {
+            op.retries = 1
+            resume(op, Date.now())
+          }
         }
         await store.save(record)
       }
-      // A lost mutation response ends this job. Only an explicit same-ID
-      // rename.resume may use the batch record's remaining write allowance.
       let status: Step['status']
       if (op.status === 'success') status = 'completed'
-      else if (
-        op.status === 'outcome_unknown' ||
-        (op.status === 'paused' &&
-          !op.taskId &&
-          ['NETWORK_UNKNOWN', 'SYSTEM_EXECUTION_ERROR', 'REQUEST_TIMEOUT'].includes(
-            op.reason ?? '',
-          ))
-      )
-        status = 'unknown'
+      else if (op.status === 'outcome_unknown') status = 'unknown'
       else if (op.status === 'paused' || op.status === 'needs_correction') {
         state.pause = pauseInfo(op)
         status = 'paused'

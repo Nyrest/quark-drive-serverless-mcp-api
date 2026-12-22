@@ -53,6 +53,9 @@ export function fixture(...replies: (Envelope | Error)[]) {
     calls,
     run,
     replies,
+    disconnect() {
+      key = 'share-guest'
+    },
     switchAccount() {
       key = 'other'
     },

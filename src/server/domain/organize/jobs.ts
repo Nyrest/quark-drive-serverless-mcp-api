@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { AppError } from '../../../shared/errors'
 import type { JobContext, JobHandler, Step } from '../../durable/jobs'
-import { business, send } from '../../quark/organize'
+import { business, details, diagnostic, routes, send } from '../../quark/organize'
 import { nonempty, object } from '../files/rows'
 import {
   Dependency,
@@ -89,7 +89,7 @@ export async function run(ctx: JobContext, raw: unknown): Promise<Step> {
     }
     error.recovery =
       error.code === 'outcome_unknown'
-        ? 'Check your drive before taking further action. 请先核对网盘中的文件。'
+        ? 'Check the drive. With explicit permission use organize.resume for the same batch. 核实网盘后，经明确同意用 organize.resume 继续原批次。'
         : uncertain || error.code === 43202
           ? retryWarning
           : reconnect
@@ -97,6 +97,13 @@ export async function run(ctx: JobContext, raw: unknown): Promise<Step> {
             : safe
               ? 'Resume to check progress. 请继续任务以查询进度。'
               : 'Check the task and Quark Drive before continuing. 请先核对任务和夸克网盘。'
+    error.source ??= 'local'
+    error.api_path ??=
+      error.stage === 'summary'
+        ? routes.summary
+        : error.stage === 'query'
+          ? routes.query
+          : last && routes[last.capability]
     task.status = 'paused'
     task.error = error
     await store.save(task, wal, append)
@@ -125,7 +132,11 @@ export async function run(ctx: JobContext, raw: unknown): Promise<Step> {
       })
       const code = business(res)
       if (code !== 0 || !object(res.data))
-        return pause({ stage, code: code || 'RESPONSE_INVALID', req_id: res.req_id })
+        return pause({
+          stage,
+          code: code || 'RESPONSE_INVALID',
+          ...details(res, routes.summary),
+        })
       task.result = summary(res.data)
       task.status = 'completed'
       await store.save(task, wal, [entry({ kind: 'summary', phase, output: task.result })])
@@ -136,7 +147,12 @@ export async function run(ctx: JobContext, raw: unknown): Promise<Step> {
       }
     }
     if (response && business(response) !== 0 && business(response) !== 43202)
-      return pause({ ...batch, stage, code: business(response) ?? 'RESPONSE_INVALID' })
+      return pause({
+        ...batch,
+        stage,
+        code: business(response) ?? 'RESPONSE_INVALID',
+        ...details(response, task_id ? routes.query : last && routes[last.capability]),
+      })
     if (!last || response) {
       const p =
         phase === 'forward'
@@ -189,7 +205,7 @@ export async function run(ctx: JobContext, raw: unknown): Promise<Step> {
           task_id: accepted,
           stage,
           code: code || 'RESPONSE_INVALID',
-          req_id: res.req_id,
+          ...details(res, task_id ? routes.query : routes[last.capability]),
         },
         append,
       )
@@ -204,7 +220,12 @@ export async function run(ctx: JobContext, raw: unknown): Promise<Step> {
   } catch (e) {
     if (e instanceof Dependency) return pause(e.detail)
     if (e instanceof AppError && e.code === 'conflict') throw e
-    return pause({ ...batch, stage, code: e instanceof AppError ? e.code : 'NETWORK_ERROR' })
+    return pause({
+      ...batch,
+      stage,
+      code: e instanceof AppError ? (e.options.upstream?.code ?? e.code) : 'NETWORK_ERROR',
+      msg: e instanceof AppError ? diagnostic(e.options.upstream?.message) : undefined,
+    })
   }
 }
 export const jobs: JobHandler[] = [

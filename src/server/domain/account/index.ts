@@ -1,6 +1,6 @@
-﻿import { z } from 'zod'
+import { z } from 'zod'
 import { AppError } from '../../../shared/errors'
-import { accountInfo, infoSchema, upgradeLink } from '../../quark/account'
+import { accountInfo, infoSchema, upgradeLink, checkLogin } from '../../quark/account'
 import { identity } from '../../quark/auth'
 import { unwrap } from '../../quark/gateway'
 import { defineOperation } from '../../registry/operation'
@@ -58,6 +58,14 @@ export const benefits = {
     filesPerUse: 100,
   })),
 }
+const benefitsSchema = z.object({ source: z.literal('static'), tiers: z.array(tier) })
+const completion = {
+  userId: z.string().optional(),
+  status: z.string().optional(),
+  msg: z.string().optional(),
+  skill_vip_url: z.string().optional(),
+  benefits: benefitsSchema.optional(),
+}
 export const operations = [
   defineOperation({
     ...read(
@@ -78,9 +86,13 @@ export const operations = [
       lastError: z.string().nullish(),
       upstreamCode: z.number().nullish(),
       agentId: z.string(),
+      ...completion,
     }),
     async run(ctx) {
-      return { data: { ...(await ctx.quark.status()), agentId: identity.agent_id } }
+      const state = await ctx.quark.status()
+      return {
+        data: { ...state, agentId: identity.agent_id, ...('userId' in state ? { benefits } : {}) },
+      }
     },
   }),
   defineOperation({
@@ -108,7 +120,7 @@ export const operations = [
       '对比公开的会员权益。每月次数为空表示不限次数，实际额度以夸克为准。',
     ),
     skill: [],
-    output: z.object({ source: z.literal('static'), tiers: z.array(tier) }),
+    output: benefitsSchema,
     async run() {
       return { data: benefits }
     },
@@ -133,14 +145,21 @@ export const operations = [
       'connect',
       '/connect',
       'Connect Quark Drive',
-      'Open the dashboard to connect. Enter codes only there.',
+      'Connect in the dashboard, then read status for login details and benefits.',
       '连接夸克网盘',
-      '打开控制台进行连接。仅在控制台中输入授权码。',
+      '在控制台连接后，查看状态获取登录结果和会员权益。',
     ),
     skill: ['auth.login'],
     skillOptions: { ...skillOptions, '--token': { omitted: 'Manual exchange is dashboard-only' } },
     output: z.object({ url: z.string() }),
     async run(ctx) {
+      if ((await ctx.quark.status()).phase === 'connected') {
+        // An access problem must not hide the link that fixes it.
+        const reply = await ctx.quark
+          .request<Record<string, unknown>>({ method: 'GET', path: '/open/v1/user/info' })
+          .catch(() => undefined)
+        if (reply?.body.status === 0) checkLogin(reply.body.data)
+      }
       const origin = await ctx.db
         .prepare('SELECT origin FROM installation WHERE id=1')
         .first<string>('origin')
@@ -158,11 +177,27 @@ export const operations = [
       '用夸克网盘打开或扫描链接，确认前请检查该设备的所有授权。这里只生成链接。',
     ),
     skill: ['auth.unauthorize'],
-    output: z.object({ revokeUrl: z.string(), requiresAppConfirmation: z.literal(true) }),
+    output: z.object({
+      revokeUrl: z.string(),
+      requiresAppConfirmation: z.literal(true),
+      deviceId: z.string(),
+      deviceName: z.string(),
+      msg: z.string(),
+      manualPath: z.string(),
+      warning: z.string(),
+    }),
     async run(ctx) {
+      const revokeUrl = unwrap(await ctx.env.ACCOUNT.getByName('account').guide())
       return {
         data: {
-          revokeUrl: unwrap(await ctx.env.ACCOUNT.getByName('account').guide()),
+          revokeUrl,
+          deviceId: new URL(revokeUrl).searchParams.get('revoke_device_id') ?? '',
+          deviceName: identity.device_name,
+          msg: 'Scan or open this link only in the standalone Quark Drive app. 请用夸克网盘独立端 App 扫码或打开链接，不要用普通浏览器。',
+          manualPath:
+            'Quark Drive → Me → Login authorization → Drive Skill authorization. 若无法扫码，打开夸克网盘 App → 我的 → 登录授权管理 → 网盘 Skill 授权，进入后即可解除绑定。',
+          warning:
+            'All Drive authorizations on this device will stop working until authorized again. 解绑后该设备上的网盘授权都将失效，需重新授权才能恢复。',
           requiresAppConfirmation: true as const,
         },
       }
@@ -186,12 +221,14 @@ export const operations = [
     mcp: { tool: 'quark_account_disconnect', action: 'decommission' },
     skill: ['auth.logout'],
     skillOptions,
-    input: z.strictObject({ generation: z.number().int().positive() }),
+    input: z.strictObject({ generation: z.number().int().nonnegative() }),
     output: z.object({
       revoked: z.boolean(),
       removed: z.boolean(),
       upstreamCode: z.number().optional(),
       error: z.string().optional(),
+      message: z.string().optional(),
+      recovery: z.string().optional(),
     }),
     async preview(ctx, input) {
       if ((await ctx.quark.status()).generation !== input.generation) throw new AppError('conflict')

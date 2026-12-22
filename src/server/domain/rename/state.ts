@@ -54,7 +54,7 @@ export function terminal(op: Op) {
   return ['success', 'failed', 'outcome_unknown'].includes(op.status)
 }
 export function canResume(op: Op) {
-  return op.status === 'paused' && (!!op.taskId || !!op.unsent || op.retries < 1)
+  return op.status === 'paused'
 }
 export function pauseInfo(op: Op): JobPause {
   const pauseReason =
@@ -76,13 +76,11 @@ export function recovery(op: Op) {
   if (op.status === 'needs_correction')
     return 'Correct the names and preview this batch again. 请修正名称并重新预览本批次。'
   if (op.status !== 'paused') return
-  if (!canResume(op))
-    return 'Check your drive before taking any further action. 请先核对网盘中的文件。'
   if (op.reason === 'RECONNECT')
     return 'Reconnect the original account and resume. 请重新连接原账号后继续。'
   if (op.taskId) return 'Wait and resume polling the same task. 请稍后继续查询原任务。'
   if (op.reason === 'THROTTLED') return 'Wait before resuming this batch. 请稍后继续本批次。'
-  return 'Check your drive first. Only rename.resume can retry the same batch once. 请先核对网盘。仅可通过 rename.resume 重试原批次一次。'
+  return 'Check your drive first. Use rename.resume for the same batch. 请先核对网盘，再用 rename.resume 继续原批次。'
 }
 export function resume(op: Op, now: number) {
   if (!canResume(op)) throw new Error('Cannot resume this operation')
@@ -91,7 +89,7 @@ export function resume(op: Op, now: number) {
     op.pollAfter = now + Math.min(60000, 2000 * 2 ** Math.min(pauses, 5))
     op.pollPauses = pauses + 1
     op.deadline = op.pollAfter + 900000
-  } else if (!op.unsent) op.retries++
+  }
   op.unsent = undefined
   op.status = 'running'
   op.reason = undefined
@@ -129,7 +127,7 @@ export function update(op: Op, body: Envelope<Row>, now: number) {
   if (ok && (data.finish === true || data.finish === 1)) {
     op.status = 'success'
     op.finishedAt = now
-    if (data.total === 0 || positive(data.total)) op.total = data.total
+    if (!forward && (data.total === 0 || positive(data.total))) op.total = data.total
     op.successCount = count(data.success_count)
     op.failCount = count(data.fail_count)
     op.unknownCount = count(data.unknown_count)

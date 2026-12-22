@@ -117,7 +117,7 @@
         "searchType": "mix",
         "parentFid": null,
         "quiet": false,
-        "all": false
+        "all": true
       },
       "limits": {
         "keyword": {

@@ -11,6 +11,7 @@ import type {
 import { type Rpc, unwrap } from '../quark/gateway'
 import type { BindingAction } from './account-binding'
 import { accountKey } from './account-state'
+import { guestKey, guestRead } from '../quark/share'
 import { AccountTransfers } from './account-transfer'
 
 async function rpc<T>(fn: () => Promise<T>): Promise<Rpc<T>> {
@@ -48,14 +49,20 @@ export class AccountObject extends DurableObject<Env> {
   // For binding a revocation confirmation only. This cannot authorize requests.
   async decommissionIdentity() {
     return rpc(async () => {
-      const snap = await this.#engine.snapshot(await this.#engine.get(), undefined, true)
+      const state = await this.#engine.get()
+      if (!state.grant) return undefined
+      const snap = await this.#engine.snapshot(state, undefined, true)
       const key = await accountKey(this.env.BETTER_AUTH_SECRET, snap.data.userId)
       if ((await this.#engine.get()).generation !== snap.generation) throw new AppError('conflict')
       return { key, generation: snap.generation }
     })
   }
   async request(spec: RequestSpec) {
-    return rpc(() => this.#engine.attempt(spec))
+    return rpc(async () =>
+      spec.accountKey === guestKey
+        ? guestRead(spec, await this.clientDeviceId())
+        : this.#engine.attempt(spec),
+    )
   }
   async prepareUpload(options?: AccountOptions) {
     return rpc(() => this.#engine.prepareUpload(options))

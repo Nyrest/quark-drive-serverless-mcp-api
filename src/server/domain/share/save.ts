@@ -48,24 +48,31 @@ export async function saveBinding(ctx: OpContext, input: Input) {
   }
   const reply = await api.detail(src.id, src.passcode, 200, true)
   const root = shareData(reply, [src.passcode ?? ''])
-  const stoken = required(root.token_info?.stoken)
-  let list = root.detail_info
-  let token = stoken
-  let count = input.fids?.length ?? listingTotal(list?.total, reply.body.metadata?._total)
-  if (count === undefined) {
-    const page = await api.detail(src.id, src.passcode, 200)
-    const full = shareData(page, [src.passcode ?? '', stoken])
-    list = full.detail_info
-    token = full.token_info?.stoken?.trim() || stoken
-    count = listingTotal(list?.total, page.body.metadata?._total)
-  }
-  if (!count) incomplete()
-  const digest = input.fids
-    ? await sha256(canonical(input.fids))
-    : await allItems(api, src.id, token, list?.list ?? [], count)
+  const stoken = required(root.token_info?.stoken, 'share token / 分享凭据')
+  const list = root.detail_info
+  const rows = Array.isArray(list?.list) ? list.list : []
+  const reported = list?.total ?? reply.body.metadata?._total
+  const ids = new Set(
+    rows.map((row) => (typeof row?.fid === 'string' ? row.fid.trim() : '')).filter(Boolean),
+  )
+  const complete =
+    rows.length > 0 &&
+    ids.size === rows.length &&
+    reported === rows.length &&
+    (reply.body.metadata?._total === undefined || reply.body.metadata._total === reported)
+  const count = input.fids?.length ?? (complete ? rows.length : undefined)
+  const digest = await sha256(
+    canonical(
+      input.fids ?? {
+        reported,
+        metadataTotal: reply.body.metadata?._total,
+        fileCount: list?.share?.file_num,
+        rows: rows.map((i) => [i?.fid, i?.file_name, i?.file_type, i?.size, i?.updated_at]),
+      },
+    ),
+  )
   const title =
-    clean(root.token_info?.title || list?.share?.title, [src.passcode ?? '', stoken, token]) ||
-    src.id
+    clean(root.token_info?.title || list?.share?.title, [src.passcode ?? '', stoken]) || src.id
   const selection = input.fids
     ? {
         fid_list: input.fids,
@@ -100,41 +107,6 @@ export async function saveBinding(ctx: OpContext, input: Input) {
   return { id: src.id, selection: digest, count, destination: fid, path: savePath, title }
 }
 
-function incomplete(): never {
-  throw new AppError('upstream', undefined, {
-    recovery: 'Open the share and choose the files to save.',
-  })
-}
-function listingTotal(total: unknown, metadata: unknown) {
-  if (total !== undefined && metadata !== undefined && total !== metadata) incomplete()
-  const count = total ?? metadata
-  if (count === undefined) return
-  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) incomplete()
-  return count
-}
-async function allItems(api: Api, id: string, token: string, first: Item[], total: number) {
-  const seen = new Set<string>()
-  let rows = first,
-    page = 1
-  const digests: string[] = []
-  for (;;) {
-    if (!Array.isArray(rows) || !rows.length || rows.length + seen.size > total) incomplete()
-    const items = rows.map((row) => {
-      const fid = typeof row?.fid === 'string' ? row.fid.trim() : ''
-      if (!fid || seen.has(fid)) incomplete()
-      seen.add(fid)
-      return [fid, row.file_name, row.file_type, row.size, row.updated_at]
-    })
-    digests.push(await sha256(canonical(items)))
-    if (seen.size === total) break
-    const reply = await api.page(id, token, '0', ++page, 200)
-    const next = shareData(reply, [token])
-    const count = listingTotal(next.total, reply.body.metadata?._total)
-    if (count !== undefined && count !== total) incomplete()
-    rows = next.list ?? []
-  }
-  return sha256(canonical(digests))
-}
 function planFor(input: Input) {
   const plan = plans.get(input)
   if (!plan) throw new AppError('confirmation_required')
@@ -146,6 +118,8 @@ export async function preview(_ctx: OpContext, input: Input) {
   const info = Number.isSafeInteger(fileCount)
     ? `\nFile count reported by Quark (for reference) · 夸克报告的文件数（仅供参考） ${fileCount}`
     : ''
+  if (count === undefined)
+    return `Listing incomplete. Save everything in “${title}”, including unseen items? 列表不完整，确认转存全部内容（含未列出项）？\n${savePath ?? body.to_pdir_fid ?? 'Location chosen by Quark 由夸克选择位置'}${info}`
   return `Save all ${count} items in “${title}”? 确认转存全部 ${count} 项？\n${savePath ?? body.to_pdir_fid ?? 'Location chosen by Quark 由夸克选择位置'}${info}`
 }
 async function selected(
@@ -250,6 +224,7 @@ export async function incremental(ctx: OpContext, input: { url: string }) {
         code: updates.code,
         message: updates.message,
       },
+      notice: updates.notice,
     }
   // Once saved, the live updates list may be empty. Keep the reviewed rows
   // readable through the read-only operation, without repeating the mutation.
@@ -269,11 +244,14 @@ export async function incremental(ctx: OpContext, input: { url: string }) {
   }
   if (page.length) pages.push(page)
   let nextCursor: string | undefined
-  if (updates)
+  if (updates) {
+    const { notice: _, ...snapshot } = updates
     for (let i = pages.length - 1; i > 0; i--) {
       const data = {
-        ...updates,
+        ...snapshot,
         items: pages[i],
+        current_page: i + 1,
+        file_count: pages[i].length,
         more: !!nextCursor,
         savePath,
         destinationLookedUp: true,
@@ -282,6 +260,7 @@ export async function incremental(ctx: OpContext, input: { url: string }) {
         await issue(ctx, pinned(ctx), { id }, [], undefined, true, { data, nextCursor })
       ).handle
     }
+  }
   const result = await enqueue(
     ctx,
     {

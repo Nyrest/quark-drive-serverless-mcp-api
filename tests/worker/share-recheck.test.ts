@@ -100,7 +100,10 @@ async function setup(op: string, hold = false) {
   const call = async (name: string, input: unknown) => {
     const operation = operations.find((o) => o.id === name)
     if (!operation) throw Error('missing operation')
-    return (await execute(operation, ctx, input)).data as { jobId: string; status: string }
+    return (await execute(operation, ctx, input)).data as {
+      jobId: string
+      status: string
+    }
   }
   let id: string | undefined
   const close = async () => {
@@ -169,14 +172,18 @@ test.each([save, update, ask])(
   },
 )
 
-test('R4 recursive count without a listing cannot approve a save', async () => {
-  const f = fixture(detail(), detail())
-  await expect(f.run(save, { url })).rejects.toMatchObject({
-    code: 'upstream',
-    options: { recovery: 'Open the share and choose the files to save.' },
-  })
-  expect(f.calls.some((c) => c.path.endsWith('/saveas'))).toBe(false)
-})
+test.each([detail(), detail([], 0), detail([one, one], 2), detail([one], 3)])(
+  'incomplete save-all preview discloses unseen items',
+  async (response) => {
+    const f = fixture(response, response, ok({ task_id: 'accepted' }))
+    const preview = await f.run(save, { url }).catch((e) => e.options.preview)
+    expect(preview.summary).toContain('Listing incomplete')
+    expect(f.calls).toHaveLength(1)
+    await f.run(save, { url, confirmationId: preview.confirmationId })
+    await f.step()
+    expect(f.calls[2].body).toMatchObject({ save_all: true })
+  },
+)
 test('R6 explicit continuation renews only polling', async () => {
   const op = save
   const f = await setup(op)

@@ -1,9 +1,9 @@
 ﻿import { z } from 'zod'
 import { AppError } from '../../../shared/errors'
 import { safeNotice } from '../../quark/envelope'
-import { shareApi, type Api, type Item } from '../../quark/share'
+import { guestKey, shareApi, type Api, type Item } from '../../quark/share'
 import type { OpContext } from '../../registry/operation'
-import { issue, link, resolve, parseShare } from './handles'
+import { issue, link, publicLink, resolve, parseShare } from './handles'
 import { clean, shareData } from './results'
 
 export const nonempty = z.string().regex(/\S/)
@@ -16,7 +16,7 @@ export const positive = z.number().int().positive()
 export const pageInput = {
   ...source,
   page: positive.default(1),
-  size: positive.max(100).default(50),
+  size: positive.default(50),
 }
 const optional = z.string().optional()
 const count = z.number().optional()
@@ -34,12 +34,31 @@ export const pageSchema = z.object({
   expiresAt: z.number(),
   title: optional,
   fileCount: count,
+  file_count: z.number(),
+  token_info: z.object({
+    title: optional,
+    pwd_id: optional,
+    expire_time: count,
+    url_type: count,
+  }),
+  share_info: z.object({
+    title: optional,
+    file_num: count,
+    pwd_id: optional,
+    expired_at: count,
+    created_at: count,
+    url_type: count,
+    expired_type: count,
+  }),
   total: count,
   page: z.number(),
   items: z.array(file),
 })
-export function required(s?: string) {
-  if (!s?.trim()) throw new AppError('upstream')
+export function required(s?: string, field = 'file ID / 文件编号') {
+  if (typeof s !== 'string' || !s.trim())
+    throw new AppError('upstream', `Quark omitted ${field}. 夸克未返回该字段。`, {
+      recovery: 'Check the share link and access, then reopen it. 请核对分享链接和权限后重新打开。',
+    })
   return s.trim()
 }
 export async function browse(
@@ -54,7 +73,11 @@ export async function browse(
     pdirFid?: string
   },
 ) {
-  const key = await ctx.quark.accountKey()
+  const key = await ctx.quark.accountKey().catch((error) => {
+    if (error instanceof AppError && ['disconnected', 'not_connected'].includes(error.code))
+      return guestKey
+    throw error
+  })
   const src = await resolve(ctx, key, input)
   const { page, size, keyword } = input
   const folder = input.pdirFid ?? src.folder ?? '0'
@@ -62,7 +85,9 @@ export async function browse(
   const first = !keyword && folder === '0' && page === 1
   const root = await api.detail(src.id, src.passcode, first ? size : 50)
   const detail = shareData(root, [src.passcode ?? ''])
-  const token = first ? (detail.token_info?.stoken ?? '') : required(detail.token_info?.stoken)
+  const token = first
+    ? (detail.token_info?.stoken ?? '')
+    : required(detail.token_info?.stoken, 'share token / 分享凭据')
   let list = detail.detail_info?.list
   let share = detail.detail_info?.share
   let total = detail.detail_info?.total ?? root.body.metadata?._total
@@ -82,7 +107,10 @@ export async function browse(
     total = data.total ?? envelope.metadata?._total
   }
   if (list === undefined) list = []
-  if (!Array.isArray(list)) throw new AppError('upstream')
+  if (!Array.isArray(list))
+    throw new AppError('upstream', 'Invalid share listing. 分享列表格式异常。', {
+      recovery: 'Reopen the share. 请重新打开分享。',
+    })
   const rows = list.slice(0, size)
   const secrets = [
     token,
@@ -101,16 +129,25 @@ export async function browse(
       updated_at: i.updated_at,
     }),
   )
+  const metadata = (value?: { title?: string; pwd_id?: string }) => ({
+    ...value,
+    title: clean(value?.title, secrets),
+    pwd_id: clean(value?.pwd_id, secrets),
+  })
   const more = typeof total === 'number' ? page * size < total : rows.length === size
   return {
     data: {
       ...(await issue(ctx, key, src, rows, folder)),
       title: clean(detail.token_info?.title ?? share?.title, secrets),
       fileCount: share?.file_num,
+      file_count: items.length,
+      token_info: pageSchema.shape.token_info.parse(metadata(detail.token_info)),
+      share_info: pageSchema.shape.share_info.parse(metadata(share)),
       total: typeof total === 'number' ? total : undefined,
       page,
       items,
     },
+    notice: safeNotice(envelope, secrets),
     nextCursor: more ? String(page + 1) : undefined,
   }
 }
@@ -162,12 +199,16 @@ export async function updateToken(api: Api, id: string) {
   } catch (e) {
     optionalRead(e)
   }
-  if (bootstrap && normal(bootstrap.body.errno)) shareData(bootstrap)
-  const token = bootstrap?.body.data?.token_info?.stoken?.trim()
-  if (token) return token
+  const token = bootstrap?.body.data?.token_info?.stoken
+  if (typeof token === 'string' && token.trim()) return token.trim()
   const data = shareData(await api.saved(id))
-  if (required(data.pwd_id) !== id) throw new AppError('upstream')
-  return required(data.stoken)
+  if (required(data.pwd_id, 'saved share ID / 已存分享编号') !== id)
+    throw new AppError(
+      'upstream',
+      'Saved access belongs to a different share. 保存的凭据与分享不匹配。',
+      { recovery: 'Open the original saved link. 请打开原转存链接。' },
+    )
+  return required(data.stoken, 'saved share token / 已存分享凭据')
 }
 
 function normal(code?: number) {
@@ -177,15 +218,33 @@ function normal(code?: number) {
       ? ('no_history' as const)
       : undefined
 }
-export async function changes(api: Api, id: string, token: string, page: number) {
+const labels: Record<string, string> = {
+  folder: '文件夹',
+  video: '视频',
+  audio: '音频',
+  image: '图片',
+  document: '文档',
+  app: '应用',
+  zip: '压缩包',
+  other: '其他',
+}
+function numeric(value: unknown) {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : 0
+}
+export async function changes(api: Api, id: string, token: string, page: number, url = link(id)) {
   const reply = await api.changes(id, token, page)
   const { errno, error_info, agent_msg, data } = reply.body
   const outcome = normal(errno)
+  const secrets = [token, parseShare(url).passcode ?? '']
   const info = {
     outcome,
+    notice: safeNotice(reply.body, secrets),
     code: errno,
-    message: clean(data?.msg || agent_msg || error_info, [token]),
-    share_url: link(id),
+    message: clean(data?.msg || agent_msg || error_info, secrets),
+    share_url: publicLink(url, id),
+    current_page: page,
+    file_count: 0,
   }
   if (outcome)
     return {
@@ -202,33 +261,41 @@ export async function changes(api: Api, id: string, token: string, page: number)
     }
   if (errno || error_info)
     throw new AppError('upstream', undefined, {
-      notice: safeNotice(reply.body, [token]),
+      notice: safeNotice(reply.body, secrets),
       upstream: {
         code: errno || reply.httpStatus,
         message: info.message || 'Could not read updates. 无法获取更新。',
       },
     })
-  const inc = shareData(reply, [token]).share_inc_update
-  if (!inc || typeof inc !== 'object' || Array.isArray(inc)) throw new AppError('upstream')
+  const inc = shareData(reply, secrets).share_inc_update
+  if (!inc || typeof inc !== 'object' || Array.isArray(inc))
+    throw new AppError('upstream', 'Quark omitted the update details. 夸克未返回更新详情。', {
+      recovery: 'Check updates again for the saved link. 请重新查询已存链接的更新。',
+    })
   const list = inc.list === undefined ? [] : inc.list
-  if (!Array.isArray(list)) throw new AppError('upstream')
-  const total = inc.total ?? list.length
+  if (!Array.isArray(list))
+    throw new AppError('upstream', 'Invalid updated file list. 新增文件列表格式异常。', {
+      recovery: 'Check updates again. 请重新查询更新。',
+    })
+  const total = Math.max(0, Math.trunc(numeric(inc.total ?? list.length)))
   const items = list
     .filter((i) => i.fid?.trim() && i.file_name?.trim())
     .slice(0, 5)
     .map((i) => ({
-      title: clean(required(i.file_name), [token, i.share_fid_token ?? '']) ?? '',
+      title: clean(required(i.file_name), [...secrets, i.share_fid_token ?? '']) ?? '',
       fid: required(i.fid),
       file_type: typeOf(i),
-      size: i.size,
-      updated_at: i.updated_at,
+      file_type_zh: labels[typeOf(i)],
+      size: Math.max(0, numeric(i.size)),
+      updated_at: Math.trunc(numeric(i.updated_at)),
     }))
   const question = items.length
-    ? `检测到该分享链接 ${link(id)} 接相较于上次存入新增了${total}个文件，以下是其中${items.length}个的名称，是否要将所有文件直接存入。`
+    ? `检测到该分享链接 ${info.share_url} 相较于上次存入新增了${total}个文件，以下是其中${items.length}个的名称，是否要将所有文件直接存入。`
     : '已校验，该分享链接与上次存入内容一致，没有新增内容。'
   const message = info.message || question
   return {
     ...info,
+    file_count: items.length,
     items,
     total,
     more: list.length > 0 && page * 5 < total,
@@ -247,6 +314,8 @@ export const updateSchema = z.object({
   savePath: optional,
   destinationLookedUp: z.boolean(),
   share_url: z.string(),
+  current_page: z.number().optional(),
+  file_count: count,
   total: z.number(),
   more: z.boolean(),
   items: z.array(
@@ -255,6 +324,7 @@ export const updateSchema = z.object({
       fid: z.string(),
       size: count,
       file_type: z.string(),
+      file_type_zh: optional,
       updated_at: count,
     }),
   ),
@@ -273,7 +343,13 @@ export async function updateFiles(
     return saved.snapshot
   }
   const api = shareApi(ctx.quark, key)
-  const result = await changes(api, src.id, await updateToken(api, src.id), page)
+  const { notice, ...result } = await changes(
+    api,
+    src.id,
+    await updateToken(api, src.id),
+    page,
+    url,
+  )
   const handle = result.items.length
     ? await issue(ctx, key, src, result.items, undefined, true)
     : {}
@@ -287,7 +363,13 @@ export async function updateFiles(
     }
   }
   return {
-    data: { ...result, ...handle, savePath, destinationLookedUp: !!result.items.length },
+    data: {
+      ...result,
+      ...handle,
+      savePath,
+      destinationLookedUp: !!result.items.length,
+    },
+    notice,
     nextCursor: result.more ? String(page + 1) : undefined,
   }
 }
@@ -304,8 +386,11 @@ export async function resolvePath(api: Api, fid: string, fallback?: string) {
   return fallback
 }
 
-export function shanghai(epoch: number, now: number) {
-  const date = new Date((epoch < 1e12 ? epoch * 1000 : epoch) + 28800000).toISOString()
+export function shanghai(epoch: number | string, now: number) {
+  const ms = typeof epoch === 'string' ? Date.parse(epoch) : epoch < 1e12 ? epoch * 1000 : epoch
+  const local = new Date(ms + 28800000)
+  if (!Number.isFinite(local.getTime())) return ''
+  const date = local.toISOString()
   return date
     .slice(date.slice(0, 4) === new Date(now + 28800000).toISOString().slice(0, 4) ? 5 : 0, 16)
     .replace('T', ' ')

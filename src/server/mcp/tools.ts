@@ -1,7 +1,12 @@
-import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
+import {
+  createMcpHandler,
+  McpServer,
+  type StandardSchemaWithJSON,
+} from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { AppError, asAppError } from '../../shared/errors'
 import { operations, execute, type OpContext, type OperationDef } from '../registry'
+import { invalidInput } from '../registry/execute'
 import { wireInput, wireOutput } from '../registry/operation'
 import { allows } from '../registry/principal'
 import { bundled } from '../quark/bundled.server'
@@ -26,9 +31,25 @@ const instructions =
   "Quark Drive files, sharing and transfers. If the quark-drive skill is not installed, call quark_guide first. It returns the skill and the commands that install its local script. Uploads and downloads run in that script, which reads and hashes files on the user's machine."
 function safeText(value: unknown, published = false) {
   if (!published) guard(value)
-  const text = JSON.stringify(value)
+  const text = JSON.stringify(value, (key, item) =>
+    key === 'notice' && item?.text === '' ? undefined : item,
+  )
   if (new TextEncoder().encode(text).length > 65536) throw new AppError('too_large')
   return text
+}
+// Preserve discovery and pass validation failures to our handler. Otherwise the SDK
+// prints raw Zod messages (including submitted keys) in tool text.
+function toolInput<T extends z.ZodObject>(
+  schema: T,
+): StandardSchemaWithJSON<unknown, z.ZodSafeParseResult<z.output<T>>> {
+  return {
+    '~standard': {
+      version: 1,
+      vendor: 'quark-drive',
+      jsonSchema: schema['~standard'].jsonSchema,
+      validate: (value) => ({ value: schema.safeParse(value) }),
+    },
+  }
 }
 export function registerTools(server: McpServer, ctx: OpContext) {
   const groups = new Map<string, Map<string, OperationDef>>()
@@ -63,7 +84,7 @@ export function registerTools(server: McpServer, ctx: OpContext) {
       name,
       {
         description,
-        inputSchema,
+        inputSchema: toolInput(inputSchema),
         outputSchema,
         annotations: {
           readOnlyHint: ops.every((o) => o.effect === 'read'),
@@ -72,8 +93,10 @@ export function registerTools(server: McpServer, ctx: OpContext) {
           openWorldHint: true,
         },
       },
-      async ({ request }) => {
+      async (parsed) => {
         try {
+          if (!parsed.success) throw invalidInput(parsed.error.issues, true)
+          const { request } = parsed.data
           const { action, ...fields } = request
           const op = group.get(String(action))
           if (!op) throw new AppError('forbidden')

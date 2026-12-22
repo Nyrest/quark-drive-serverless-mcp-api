@@ -95,7 +95,7 @@ export const operations: OperationDef[] = [
     ...meta('list', '/transfers', 'List transfer records', '查看传输记录', 'GET'),
     skill: ['upload.list', 'download.list', 'read.list'],
     input: filters,
-    output: z.object({ items: z.array(record) }),
+    output: z.object({ items: z.array(record), totalCount: bytes }),
     run: list,
   }),
   defineOperation({
@@ -124,8 +124,8 @@ export const operations: OperationDef[] = [
     ...meta(
       'create_upload',
       '/uploads',
-      'Create a directory or prepare a file. To upload a file, run the upload command of the local script (see quark_guide). parentFid is the destination, 0 is the top level',
-      '创建目录或准备上传文件。parentFid 为目标文件夹，0 表示根目录',
+      'Prepare an upload. Omit parentFid for Quark to choose. Use quark_guide for the script',
+      '创建目录或准备上传。省略 parentFid 由夸克选择目标，脚本见 quark_guide',
     ),
     skill: ['upload.start'],
     commit: (input) => (input.directory ? 'remote' : 'local'),
@@ -198,10 +198,10 @@ export const operations: OperationDef[] = [
     skill: ['upload.delete', 'download.delete', 'read.delete'],
     effect: 'destructive',
     input: identity,
-    output: z.object({ deleted: z.boolean() }),
+    output: z.object({ deleted: z.boolean(), recordId: z.uuid() }),
     async run(ctx, { id }) {
       await local(ctx, id, true)
-      return { data: { deleted: true } }
+      return { data: { deleted: true, recordId: id } }
     },
   }),
   defineOperation({

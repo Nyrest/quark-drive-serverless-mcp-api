@@ -39,7 +39,7 @@ test('STOP, other reasons, quota notices and interrupted sends', () => {
   expect(b.data).toMatchObject({ code: -1612, title: 'no', finish_reason: 'LIMIT' })
   expect(b.notice).toEqual({
     kind: 'member_hint',
-    text: '  原文  ',
+    text: '  原文  \n\n[去升级](https://pan.quark.cn/vip)',
     url: 'https://pan.quark.cn/vip',
   })
   const c = start()

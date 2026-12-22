@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 
 SCRIPTS = Path(__file__).resolve().parents[2] / 'skills/quark-drive/scripts'
 sys.path.insert(0, str(SCRIPTS))
+from quark_agent import detect_agent
 from quark_transfer import name_for
 from quark_http import Error, checked
 
@@ -139,9 +140,15 @@ class Handler(BaseHTTPRequestHandler):
         r = s.r
         if op == 'openapi.json':
             return self.reply(200, json.dumps({'paths': {
+                '/api/v1/share': {'post': {'operationId': 'share.create'}},
+                '/api/v1/check': {'post': {'operationId': 'organize.check'}},
                 '/api/v1/rename': {'post': {'operationId': 'rename.submit'}},
                 '/api/v1/files/{fid}': {'get': {'operationId': 'files.metadata'}}
             }}).encode())
+        if op == 'share':
+            return self.data(dict(url='https://pan.quark.cn/s/a', passcode='AB12', headers=PRIVATE))
+        if op == 'check':
+            return self.data(s.outcome)
         if op == 'preview':
             s.preview = data
             return self.data(dict(batchId=data['batchId'], planId='plan', action='submit',
@@ -162,6 +169,8 @@ class Handler(BaseHTTPRequestHandler):
             s.queries.append(query)
             last = 'cursor' in query
             rows = s.pages[int(last)]
+            if rows is None:
+                return self.reply(400, b'{"error":{"code":"invalid_input"}}')
             if 'minBytes' in query:
                 rows = [v for v in rows if v.get('size', -1) >= int(query['minBytes'][0])]
             if 'maxBytes' in query:
@@ -169,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
             extras = {}
             if op == 'search' and last and query.get('quiet') != ['true']:
                 extras.update(notice=s.notice)
-            return self.data({'files': rows}, **({} if last else {'nextCursor': 'page2'}), **extras)
+            return self.data(dict(files=rows, hasMore=not last, **getattr(s, 'meta', {})), **({} if last else {'nextCursor': 'page2'}), **extras)
         if op in ('uploads', 'downloads'):
             s.creates += 1
             s.requests.append(data)
@@ -183,6 +192,8 @@ class Handler(BaseHTTPRequestHandler):
             s.r = dict(name=data.get('name', '../../CON .txt'), size=s.size,
                        id=str(uuid.uuid4()), status='pending', directory=data.get('directory', False),
                        direction=op[:-1], fid='test')
+            if 'mtimeMs' in data:
+                s.r['mtimeMs'] = data['mtimeMs']
             if 'replaces' in data:
                 s.r['replaces'] = data['replaces']
             if s.r['directory']:
@@ -227,8 +238,9 @@ class Handler(BaseHTTPRequestHandler):
             s.starts += 1
             return self.data(dict(challengeId=str(uuid.uuid4()), seed1='1' * 32))
         if op == 'pre':
-            if s.quota:
-                error = dict(code='upstream', upstream=dict(code=s.quota, message='Limit reached'), notice=s.notice)
+            quota = s.quota.pop(0) if isinstance(s.quota, list) else s.quota
+            if quota:
+                error = dict(code='upstream', upstream=dict(code=quota, message='Limit reached'), notice=s.notice)
                 return self.reply(502, json.dumps({'error': error}).encode())
             if s.challenge_expired:
                 s.challenge_expired = False
@@ -239,8 +251,9 @@ class Handler(BaseHTTPRequestHandler):
             r.update(partSize=s.size if form else PART, attempt=str(uuid.uuid4()), reported=form)
             r.pop('restart', None)
             if s.instant:
-                r['status'] = 'success'
-                return self.data(dict(record=r), notice=s.notice)
+                r.update(status='success', instant=True, fullPath='Drive/Folder')
+                notice = s.notice.pop(0) if isinstance(s.notice, list) else s.notice
+                return self.data(dict(record=r), notice=notice)
             return self.data(dict(record=r, grant=self.grant(1, s.size)))
         if op == 'hash':
             r['reported'] = True
@@ -362,6 +375,160 @@ class ClientTests(unittest.TestCase):
         self.check_clean(out + err)
         self.assertEqual(p.returncode, code, (out, err))
         return json.loads(out)
+
+    def test_detect_host(self):
+        for env, expected in [({}, None), ({'AI_AGENT': 'codex'}, 'codex'),
+                              ({'CODEX_THREAD_ID': '', 'CLAUDECODE': '1'}, 'claudecode'),
+                              ({'ARK_MODEL_ID': ''}, 'arkclaw'), ({'QODER_RUNNING_ENV': 'cloud'}, 'qoder'),
+                              ({'OPENCODE': '', 'OPENCODE_PID': '', 'QWENWORK_SESSION_ID': ''}, None),
+                              ({'HOSTNAME': 'maxclaw-1', 'AGENT_TYPE': 'claw'}, 'maxclaw')]:
+            self.assertEqual(detect_agent(env, '/tmp', '/tmp'), expected)
+        self.assertEqual(detect_agent({}, '/tmp', '/.grok/skills/x'), 'grok')
+
+    def test_upload_preflight_and_alias(self):
+        missing = self.work / 'missing'
+        self.assertEqual(self.cli('upload', self.source, missing, code=1)['path'], str(missing))
+        self.assertEqual(self.creates, 0)
+        self.instant = True
+        result = self.cli('upload', self.source, '--file-path', self.source)
+        self.assertEqual(self.creates, 1)
+        self.assertEqual(self.requests[0].get('agentId'), detect_agent())
+        self.assertEqual(result['fileNames'], ['source.bin'])
+        self.assertEqual(result['totalSize'], 131)
+        self.assertEqual(result['instantUploadCount'], 1)
+        self.assertEqual(result['fullPath'], 'Drive/Folder')
+        self.assertNotIn('notices', self.cli('resume', result['recordId']))
+
+    def test_last_terminal_and_batch_progress(self):
+        second = self.work / 'second'
+        second.write_bytes(b'xyz')
+        self.instant = True
+        for final in (None, dict(kind='member_hint', text='')):
+            self.notice = [NOTICE, final]
+            p = self.start('upload', self.source, second)
+            out, err = p.communicate(timeout=15)
+            result = json.loads(out)
+            self.assertEqual(p.returncode, 0, result)
+            self.assertEqual(result.get('notices'), [final] if final else None)
+            events = [v for v in map(json.loads, err.splitlines()) if 'percent' in v]
+            self.assertEqual([v['current'] for v in events], [131, 134])
+            self.assertEqual(events[-1]['total'], 134)
+            self.assertEqual(events[-1]['percent'], 100)
+
+    def test_batch_failure_preserves_successes(self):
+        self.instant = True
+        self.quota = [0]*21 + [32004]
+        files = []
+        for i in range(22):
+            path = self.work / str(i)
+            path.write_bytes(b'abc')
+            files.append(path)
+        result = self.cli('upload', *files, code=1)
+        self.assertEqual(result['successCount'], 21)
+        self.assertEqual(result['failedCount'], 1)
+        self.assertEqual(result['upstreamCode'], 32004)
+        self.assertIn('single-file', result['recovery'])
+        self.assertEqual(len(result['fids']), 20)
+        self.assertEqual(len(result['fileNames']), 20)
+        self.assertEqual(len(Path(result['report']).read_text('utf8').splitlines()), 22)
+
+    def test_download_directory_failure(self):
+        result = self.cli('download', '--fid', 'test', '--output', self.source, code=1)
+        self.assertEqual(result['errors'][0]['error'], 'download_io')
+        self.assertEqual(self.r['status'], 'failed')
+        self.cli('resume', self.r['id'], '--output-dir', self.output)
+        self.assertEqual(self.r['status'], 'completed')
+
+    def test_download_interrupt(self):
+        p = self.start('download', 'test', '--output', self.output, crash='interrupt-after-open')
+        p.communicate(timeout=15)
+        self.assertEqual(p.returncode, 130)
+        self.assertEqual(self.r['status'], 'paused')
+        self.cli('resume', self.r['id'])
+        self.assertEqual(self.r['status'], 'completed')
+
+    def test_pause_and_reselect(self):
+        proc = self.start('upload', self.source, crash='interrupt-before-hashing')
+        proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 130)
+        self.assertEqual(self.r['status'], 'paused')
+        moved = self.work / 'sub'
+        moved.mkdir()
+        new = self.source.rename(moved / self.source.name)
+        self.cli('resume', '--record-id', self.r['id'], '--file-path', new)
+        self.assertEqual(self.r['status'], 'success')
+
+    def test_missing_checkpoint_active(self):
+        self.source.write_bytes(bytes(11*MIB))
+        job = self.crash_job('before-put', 'upload', self.source)
+        (self.state/(job+'.json')).unlink()
+        self.cli('resume', job, '--file', self.source)
+        self.assertEqual(self.starts, 1)
+        self.assertEqual(self.r['status'], 'success')
+
+    def test_download_aliases_and_cleanup(self):
+        self.assertEqual(name_for('a'*240), 'a'*240)
+        result = self.cli('download', '--fid', 'test', '--output-dir', self.output)
+        self.assertEqual(result['successCount'], 1)
+        path = Path(result['filePath'])
+        self.assertTrue(path.exists())
+        self.assertEqual(self.cli('list')['result']['totalCount'], 1)
+        job = result['recordId']
+        self.assertEqual(self.cli('delete-record', '--record-id', job)['result']['recordId'], job)
+        self.assertTrue(path.exists())
+        self.assertFalse(list(self.state.glob('*.json')))
+
+    def test_artifacts(self):
+        self.pages = [[], []]
+        empty = self.cli('find', '--keyword', 'empty')
+        self.assertEqual(Path(empty['report']).read_bytes(), b'')
+        self.pages = [[{'fid': 'x'}], None]
+        page = self.cli('find', '--page-size', 1, '--single-page')['result']
+        self.assertEqual(page['parent_fid'], '0')
+        self.assertTrue(page['hasMore'])
+        self.assertEqual(self.queries[-1]['pageSize'], ['1'])
+        before = set(self.state.iterdir())
+        self.assertNotIn('report', self.cli('find', '--all', code=2))
+        self.assertEqual(set(self.state.iterdir()), before)
+        self.pages = [[dict(fid=str(i)) for i in range(6)], [dict(fid='0')]]
+        self.meta = dict(total=8, checkAllLink='https://pan.quark.cn/a', browse_hint='Open')
+        result = self.cli('find', '--keyword', 'x')['result']
+        self.assertEqual(len(result['file_list']), 5)
+        self.assertEqual(result['count'], 6)
+        self.assertEqual(result['total'], 8)
+        self.assertEqual(result['check_all_link'], self.meta['checkAllLink'])
+        self.assertEqual(result['browse_hint'], 'Open')
+
+    def test_rename_context_and_validation(self):
+        file = self.work / 'input.json'
+        item = dict(fid='a', old_name='old', new_name='new', parent_fid='p', skip=False)
+        file.write_text(json.dumps([item, dict(item, fid='b', skip=True)]))
+        preview = self.cli('rename', file)
+        self.assertEqual(self.preview['items'], json.loads(file.read_text()))
+        file.write_text(json.dumps([item, dict(item, fid='b', skip=False)]))
+        self.cli('rename', file, '--approve', preview['report'], code=2)
+        file.write_text(json.dumps([item, dict(item, new_name='')]))
+        result = self.cli('rename', file, '--batch-id', '', code=1)['result']
+        self.assertEqual(result['result_status'], 'NEEDS_REWORK')
+        self.assertEqual(result['error_count'], 3)
+        self.assertEqual(result['errors'][-1]['first_index'], 0)
+
+    def test_call_outcomes(self):
+        share = self.cli('call', 'share.create')
+        self.assertEqual(share['result']['data']['passcode'], 'AB12')
+        self.assertEqual(json.loads(Path(share['report']).read_text())['data']['passcode'], 'AB12')
+        for self.outcome in (dict(status='failed'), dict(outcome='timeout'),
+                             dict(candidates=[dict(errors=[dict(code='INVALID')])])):
+            self.assertEqual(self.cli('call', 'organize.check', code=1)['failed'], 1)
+
+    def test_workspace(self):
+        task = Path(self.cli('init', '--base-dir', self.work)['result']['task_dir'])
+        file = task / 'plan.json'
+        file.write_text(json.dumps(dict(version=4, new_folders=[], operations=[])))
+        args = ['check', '--task-dir', task]
+        self.assertEqual(self.cli(*args, *(['--proposal-file', file]*101))['result']['proposal_count'], 101)
+        file.write_text(json.dumps(dict(version=4, new_folders=[], operations=[dict(op='move', to='s_x', items=[])])))
+        self.assertEqual(self.cli(*args, '--proposal', file, code=1)['failed'], 1)
 
     def test_small(self):
         self.challenge_expired = True
@@ -525,6 +692,8 @@ class ClientTests(unittest.TestCase):
                 row = json.loads(Path(result['report']).read_text('utf8'))
                 self.assertEqual(row['notice'], NOTICE)
                 if self.quota:
+                    self.assertEqual(self.r['status'], 'failed')
+                    self.assertEqual(result['upstreamCode'], self.quota)
                     self.assertEqual(row['upstreamCode'], self.quota)
                     self.assertEqual(row['upstreamMessage'], 'Limit reached')
                     self.assertEqual(result['errors'][0]['upstreamMessage'], 'Limit reached')
@@ -533,8 +702,8 @@ class ClientTests(unittest.TestCase):
         self.pages = [[dict(fid='a|X', size=4)], [dict(fid='b|X', size=20),
                       dict(fid='c|Y', size=21), dict(fid='d|Z'), dict(fid='e|W', size=20)]]
         result = self.cli('find', '--keyword', 'invoice', '--min-bytes', '5', '--max-bytes', '20')
-        self.assertEqual(result['count'], 1)
-        self.assertEqual(json.loads(Path(result['report']).read_text())['fid'], 'e|W')
+        self.assertEqual(result['count'], 2)
+        self.assertEqual([v['fid'] for v in result['result']['file_list']], ['b|X', 'e|W'])
         self.assertEqual(result['result']['missingSize'], 1)
         self.assertTrue(all('minBytes' not in q and 'maxBytes' not in q for q in self.queries))
 
@@ -592,15 +761,25 @@ class ClientTests(unittest.TestCase):
         self.assertIn('digest', error.get('recovery', '').lower())
         self.assertEqual(self.resumes, 0)
 
+    def test_relocating_does_not_carry_over_overwrite(self):
+        job = self.crash_job('first-extent', 'download', 'test', '--output', self.output, '--overwrite')
+        other = self.work / 'new'
+        other.mkdir()
+        existing = other / '_CON .txt'
+        existing.write_bytes(b'keep')
+        result = self.cli('resume', job, '--output-dir', other)
+        self.assertEqual(existing.read_bytes(), b'keep')
+        self.assertEqual(Path(result['filePath']).stat().st_size, self.size)
+        self.assertFalse(list(self.output.glob('*.partial')))
+
     def test_review_l3(self):
         job = self.crash_job('after-open', 'download', 'test', '--output', self.output)
         other = self.work/'different'
-        result = self.cli('resume', job, '--output', other, code=1)
-        self.assertIn('--output', result['recovery'])
-        self.assertFalse(other.exists())
-        self.assertEqual(self.resumes, 0)
-        self.cli('resume', job)
-        self.assertTrue((self.output/'_CON .txt').exists())
+        result = self.cli('resume', '--record-id', job, '--output-dir', other)
+        self.assertEqual(result['result']['filePath'], str(other.resolve()/'_CON .txt'))
+        self.assertEqual(self.resumes, 1)
+        self.assertTrue((other/'_CON .txt').exists())
+        self.assertFalse(list(self.output.glob('*.partial')))
 
     def test_review_l4_items(self):
         file = self.work/'input.json'
@@ -631,8 +810,14 @@ class ClientTests(unittest.TestCase):
             (folder / 'cycle').symlink_to(folder, target_is_directory=True)
         except OSError:
             pass
+        if (folder / 'cycle').is_symlink():
+            self.assertEqual(self.cli('upload', folder, code=1)['error'], 'symlink')
+            self.assertFalse(self.created)
+            (folder / 'cycle').unlink()
         result = self.cli('upload', folder, str(folder / '*'))
         self.assertEqual(result['count'], 2)
+        self.assertEqual(result['fileNames'], ['tree', 'child'])
+        self.assertEqual(result['successCount'], 1)
         self.assertEqual(self.created[1][0]['parentId'], self.created[0][1])
         self.assertNotIn('parentFid', self.created[0][0])
 
@@ -641,7 +826,7 @@ class ClientTests(unittest.TestCase):
                      '.', '\x00/CONOUT$', '大'*400, '...']:
             safe = name_for(name)
             self.assertFalse(re.search(r'[/\\:*?"<>|\x00]|[ .]$|^(LPT3 |aux|nul|COM¹|CONOUT\$)(\.|$)', safe))
-            self.assertLessEqual(len(safe.encode()), 180)
+            self.assertLessEqual(len(safe.encode('utf-16-le')) if os.name == 'nt' else len(safe.encode()), 510 if os.name == 'nt' else 255)
         self.expire = True
         self.cli('download', 'test', '--output', self.output)
         self.assertEqual(self.grants, 2)
@@ -698,7 +883,9 @@ class ClientTests(unittest.TestCase):
 
     def test_publish_response(self):
         self.drop_publish = 1
-        self.cli(*self.old_target())
+        self.cli(*self.old_target(), code=1)
+        self.assertEqual(self.publishes, 1)
+        self.cli('resume', self.r['id'])
         self.assertEqual(self.publishes, 2)
         self.assertEqual(self.guard.read_bytes(), bytes(3))
         self.publish_code = 202
@@ -713,7 +900,9 @@ class ClientTests(unittest.TestCase):
     def test_lost_create(self):
         for args in (self.old_target(), ('upload', self.source)):
             self.drop_create = True
-            self.cli(*args)
+            self.cli(*args, code=1)
+            self.assertEqual(self.creates, len(self.created) * 2 - 1)
+            self.cli('resume', list(self.keys)[-1])
             self.assertIn(self.r['status'], ('success', 'completed'))
         self.assertEqual(len(self.created), 2)
         self.assertEqual(self.creates, 4)

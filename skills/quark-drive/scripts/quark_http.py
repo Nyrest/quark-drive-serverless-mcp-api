@@ -16,9 +16,42 @@ from contextlib import contextmanager
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 
+# Human-readable recovery for local conditions that have no Quark response.
+RECOVERY = {
+    'missing_upload_path': ('No upload path supplied.', 'Pass a path or --file-path PATH.'),
+    'no_matches': ('Upload path not found.', 'Check the path or wildcard and try again.'),
+    'symlink': ('Upload path is a symbolic link.', 'Choose the real file or folder.'),
+    'regular_files_only': ('Unsupported file type.', 'Choose a regular file or folder.'),
+    'private_file': ('The upload includes private client state.', 'Select files outside the configuration and state folders.'),
+    'missing_fid': ('No download file ID supplied.', 'Use find and pass --fid FILE_ID.'),
+    'missing_record_id': ('No transfer ID supplied.', 'Run list and pass --record-id JOB_ID.'),
+    'provide_file': ('Upload source unavailable.', 'Select the original file with --file-path PATH.'),
+    'source_changed': ('The upload source changed.', 'Restore the matching file or start a new upload.'),
+    'original_checkpoint_required': ('Transfer identity unavailable.', 'Restore the original checkpoint before resuming.'),
+    'upload_io': ('Cannot read the upload source or save progress.', 'Check file access and free space, then resume.'),
+    'download_io': ('Cannot save the download.', 'Check free space and permissions or use --output-dir DIR.'),
+    'put_failed': ('Storage rejected the part.', 'Resume the job to check stored parts.'),
+    'missing_etag': ('Storage did not acknowledge the part.', 'Resume to reconcile stored parts.'),
+    'network': ('The connection was lost.', 'Check the job or destination before resuming.'),
+    'inspect_destination': ('Upload outcome is unknown.', 'Look for the file in Quark before continuing.'),
+    'truncated': ('The download ended early.', 'Keep the partial file and resume the job.'),
+    'bad_range': ('The download range did not match.', 'Check the file version and resume.'),
+    'range_failed': ('Storage refused a download range.', 'Resume to request fresh access.'),
+    'bad_response': ('Invalid download response.', 'Check the remote file and resume.'),
+    'job_mismatch': ('The checkpoint belongs to a different job.', 'Restore the matching service and state directory.'),
+    'unsafe_path': ('The partial file changed identity.', 'Check the output directory before starting a new download.'),
+    'destination_changed': ('The saved file changed.', 'Check the destination before downloading again.'),
+    'not_found': ('The record was not found.', 'Check the ID and account with list.'),
+}
+
+
 class Error(Exception):
     def __init__(self, code, status=0, **details):
         self.code, self.status, self.details = code, status, details
+        if code in RECOVERY:
+            message, recovery = RECOVERY[code]
+            details.setdefault('message', message)
+            details.setdefault('recovery', recovery)
 
 
 def require(condition, code='invalid_input'):
@@ -234,11 +267,15 @@ class Client:
     def __init__(self):
         self.origin, self.token = config()
         self.notices = []
+        self.terminal = 0
         self.home = Path(os.getenv('QUARK_DRIVE_STATE', Path.home() / '.quark-drive/state'))
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.home = self.home.resolve()
 
-    def notice(self, envelope):
+    def notice(self, envelope, terminal=False):
+        if terminal:
+            self.terminal += 1
+            self.notices.clear()
         raw = envelope.get('notice')
         if not isinstance(raw, dict):
             return
@@ -249,17 +286,21 @@ class Client:
             host = url.hostname or ''
             if url.scheme == 'https' and (host == 'quark.cn' or host.endswith('.quark.cn')):
                 notice['url'] = link
+                if notice.get('kind') == 'member_hint':
+                    label = f'[去升级]({link})'
+                    if label not in notice.get('text', ''):
+                        notice['text'] = '\n\n'.join(filter(None, (notice.get('text'), label)))
         envelope['notice'] = notice
         self.notices.append(notice)
 
-    def response_error(self, reply):
+    def response_error(self, reply, terminal=False):
         try:
             err = json.loads(reply.read(65536))['error']
         except (ValueError, KeyError, TypeError):
             err = {}
         if not isinstance(err, dict):
             err = {}
-        self.notice(err)
+        self.notice(err, terminal)
         if err.get('code') == 'account_changed':
             err.setdefault('recovery', 'Reconnect the original Quark account for this job. 请重新连接此任务原来的夸克账号。')
         if reply.status == 401:
@@ -268,8 +309,12 @@ class Client:
             # The message is the bare host name. The owner needs it to review the address.
             err['recovery'] = f"Ask the owner to review {err['message']} under Advanced in the dashboard. 请让管理员在高级设置中核对此存储地址。"
         upstream = err.get('upstream') or {}
+        if upstream.get('code') == 32003:
+            err['recovery'] = 'Free up space or increase your storage. 请清理网盘或扩容。'
+        elif upstream.get('code') == 32004:
+            err['recovery'] = 'Choose a smaller file or increase the single-file limit. 请选择较小文件或提升单文件上限。'
         raise Error(err.get('code', 'http_error'), reply.status,
-                    **{k: err[k] for k in ('notice', 'preview', 'recovery', 'requestId', 'existing') if k in err},
+                    **{k: err[k] for k in ('notice', 'preview', 'recovery', 'requestId', 'existing', 'message', 'issues') if k in err},
                     upstreamCode=upstream.get('code'),
                     **({'upstreamMessage': upstream['message']} if upstream.get('message') else {}))
 
@@ -303,14 +348,15 @@ class Client:
             headers['Content-Type'] = 'application/json'
         if method != 'GET' and not path.endswith('/progress'):
             headers['Idempotency-Key'] = key or str(uuid.uuid4())
+        upload = path.startswith('/uploads/') or path == '/uploads'
         for i in range(4):
             try:
                 with self.service('/api/v1' + path, method, headers, body) as r:
-                    if (r.status == 429 or method == 'GET' and r.status in (502, 503, 504)) and i < 3 and raw is None:
+                    if method == 'GET' and r.status in (429, 502, 503, 504) and i < 3 and raw is None:
                         backoff(i)
                         continue
                     if not 200 <= r.status < 300:
-                        self.response_error(r)
+                        self.response_error(r, upload)
                     if path.endswith('/publish'):
                         require(r.status == 200, 'publish_unconfirmed')
                     try:
@@ -319,15 +365,15 @@ class Client:
                         if path.endswith('/publish') or path in ('/uploads', '/downloads'):
                             raise http.client.IncompleteRead(b'') from None
                         raise
-                    self.notice(result)
+                    data = result.get('data')
+                    record = data.get('record', data) if isinstance(data, dict) else {}
+                    terminal = (upload or path.endswith('/resume')) and isinstance(record, dict) and (
+                        record.get('status') in ('success', 'failed') and not record.get('directory'))
+                    self.notice(result, terminal)
                     return result
             except NETWORK:
-                if i == 3 or raw is not None:
+                if method != 'GET' or i == 3 or raw is not None:
                     raise Error('network') from None
-                if path.endswith('/publish'):
-                    # This conditional transition can be repeated even if the
-                    # previous request committed but its result was lost.
-                    headers['Idempotency-Key'] = str(uuid.uuid4())
                 backoff(i)
 
     def pages(self, path, fields):
@@ -337,8 +383,14 @@ class Client:
             result = self.api(path, fields, 'GET')
             if len(self.notices) > first_notice:
                 self.notices[first_notice:] = [] if fields.get('quiet') else [self.notices[-1]]
-            yield result['data']
+            page = result['data']
             cursor = result.get('nextCursor')
+            if path in ('/files', '/files/search'):
+                if 'hasMore' not in page:
+                    page['hasMore'] = bool(cursor)
+                if page['hasMore'] and not cursor:
+                    raise Error('missing_cursor', recovery='Repeat the query to obtain a complete report.')
+            yield page
             if not cursor:
                 break
             require(cursor not in seen, 'cursor_loop')

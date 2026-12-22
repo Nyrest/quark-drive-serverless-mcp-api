@@ -12,7 +12,7 @@ import { seal } from '../../src/server/crypto'
 import { dummy, fakeQuark } from '../fixtures/fake-quark'
 import { fixture, ok } from './share-fixture'
 import { resolve } from '../../src/server/domain/share/handles'
-import { plan } from '../../src/server/domain/rename/plan'
+import { plan, previewRequest, validate } from '../../src/server/domain/rename/plan'
 import baseline from '../fixtures/skill-operations.json'
 const origin = 'https://example.org'
 const headers = {
@@ -201,6 +201,9 @@ async function checkCommand(item: Command) {
       await initial.run(c, data)
       throw Error('Missing assistant limit')
     }
+    // Rename lists every faulty row in its result instead of rejecting the request.
+    if (op.id === 'rename.preview' && 'errors' in validate(previewRequest.parse(data)))
+      throw new AppError('invalid_input')
     calls.push(data)
     throw new AppError('not_implemented')
   }

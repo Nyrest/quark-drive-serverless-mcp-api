@@ -12,12 +12,15 @@ export const fid = z
   .max(256)
   .regex(/^[^\s/?#&=]+$/)
 export const identity = z.strictObject({ id: z.uuid() })
-export const record = z.object({
+const recordFields = z.object({
   id: z.uuid(),
   direction: z.enum(['upload', 'download']),
   name: z.string(),
   size: bytes,
   transferred: bytes,
+  current: bytes.optional(),
+  total: bytes.optional(),
+  percent: bytes.optional(),
   status: z.enum([
     'pending',
     'hashing',
@@ -36,6 +39,8 @@ export const record = z.object({
   parentId: z.uuid().optional(),
   replaces: z.uuid().optional(),
   parentFid: fid.optional(),
+  sourceName: z.string().optional(),
+  fullPath: z.string().optional(),
   destination: z.string().optional(),
   fid: fid.optional(),
   strategy: z.enum(['form', 'prepositive', 'postattribute']).optional(),
@@ -50,9 +55,20 @@ export const record = z.object({
   createdAt: bytes,
   updatedAt: bytes,
 })
+export const record = recordFields.overwrite((value) => ({
+  ...value,
+  current: value.transferred,
+  total: value.size,
+  percent: value.size
+    ? Math.round((value.transferred / value.size) * 100)
+    : value.status === 'success' || value.status === 'completed'
+      ? 100
+      : 0,
+}))
 export type Transfer = z.output<typeof record>
 export type Secret = {
   accountKey: string
+  agentId?: string
   mime?: string
   task?: string
   headers?: Record<string, string>
@@ -135,17 +151,23 @@ export async function list(ctx: Access, input: z.output<typeof filters>) {
   const { direction = null, state = null, limit = 20, cursor } = input
   const [time, id] = cursor?.split(':') ?? [Number.MAX_SAFE_INTEGER, '']
   const who = partition(ctx)
+  const where =
+    ' WHERE (? IS NULL OR principal=?) AND (? IS NULL OR direction=?) AND (? IS NULL OR status=?)'
+  const args = [who, who, direction, direction, state, state]
+  const totalCount = await ctx.db
+    .prepare(`SELECT count(*) AS n FROM transfers${where}`)
+    .bind(...args)
+    .first<number>('n')
   const rows = await ctx.db
     .prepare(
-      selection +
-        ' WHERE (? IS NULL OR principal=?) AND (? IS NULL OR direction=?) AND (? IS NULL OR status=?) AND (created_at,id)<(?,?) ORDER BY created_at DESC,id DESC LIMIT ?',
+      `${selection}${where} AND (created_at,id)<(?,?) ORDER BY created_at DESC,id DESC LIMIT ?`,
     )
-    .bind(who, who, direction, direction, state, state, Number(time), id, limit + 1)
+    .bind(...args, Number(time), id, limit + 1)
     .all<Row>()
   const items = rows.results.slice(0, limit).map(project)
   const last = items.at(-1)
   return {
-    data: { items },
+    data: { items, totalCount: totalCount ?? 0 },
     nextCursor: rows.results.length > limit && last ? `${last.createdAt}:${last.id}` : undefined,
   }
 }
@@ -164,7 +186,7 @@ async function receipt(ctx: OpContext, r: Transfer) {
 }
 export async function replacement(ctx: OpContext, replaces: string) {
   const row = await ctx.db
-    .prepare(selection + " WHERE principal=? AND json_extract(details,'$.replaces')=?")
+    .prepare(`${selection} WHERE principal=? AND json_extract(details,'$.replaces')=?`)
     .bind(owner(ctx.principal), replaces)
     .first<Row>()
   return row ? receipt(ctx, project(row)) : undefined
@@ -242,6 +264,7 @@ export async function locked<T>(ctx: OpContext, id: string, work: (job: Job) => 
     if (!s.accountKey) throw new AppError('account_changed')
     async function save() {
       r.updatedAt = ctx.now()
+      Object.assign(r, record.parse(r))
       const cipher = await seal(ctx.env.BETTER_AUTH_SECRET, 'transfer', aad, JSON.stringify(s))
       const saved = await ctx.db
         .prepare(
@@ -345,7 +368,7 @@ export async function progress(ctx: OpContext, input: z.output<typeof progressIn
       throw transferError(id, r.status === 'cancelled' ? 'transfer_cancelled' : 'conflict')
   } else if (ended(r) || r.status === 'publishing' || r.recovery) return r
   const now = ctx.now()
-  if (status !== 'completed' && progressAt !== null && progressAt > now - 1000) return r
+  if (!status && progressAt !== null && progressAt > now - 1000) return r
   const statement = ctx.db
     .prepare(
       'UPDATE transfers SET status=?,transferred=?,progress_at=?,updated_at=? WHERE id=? AND status=? AND lease_until<=? AND (? OR progress_at IS NULL OR progress_at<=?)',
@@ -358,7 +381,7 @@ export async function progress(ctx: OpContext, input: z.output<typeof progressIn
       id,
       r.status,
       now,
-      status === 'completed' ? 1 : 0,
+      status ? 1 : 0,
       now - 1000,
     )
   if (ctx.stageLocal) {

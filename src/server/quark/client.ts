@@ -1,7 +1,7 @@
 import { AppError } from '../../shared/errors'
 import { sha256 } from '../crypto'
 import { type AppKey, type AppKeys, type SignatureRejected, signatureRejected } from './app-keys'
-import { identity, rotatePath } from './auth'
+import { identity, rotatePath, uploadAgents } from './auth'
 import { bundled } from './bundled.server'
 import { accepted, authCode, normalize, taskStarted } from './envelope'
 import type { QuarkReply, RequestSpec } from './gateway'
@@ -136,7 +136,11 @@ export async function request(
     const signed = prepared ?? (await signedHeaders(spec.method, spec.path, key))
     for (;;) {
       const headers = new Headers(signed)
-      headers.set('X-Agent-ID', identity.agent_id)
+      const agent =
+        spec.path === '/open/v1/file/upload_pre' && spec.method === 'POST'
+          ? uploadAgents.find((id) => id === spec.body?.agent_id)
+          : undefined
+      headers.set('X-Agent-ID', agent ?? identity.agent_id)
       if (c?.accessToken) headers.set('Authorization', `Bearer ${c.accessToken}`)
       if (c?.clientToken) {
         headers.set('x-pan-client-token', c.clientToken)

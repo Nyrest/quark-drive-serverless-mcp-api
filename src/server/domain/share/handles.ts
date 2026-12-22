@@ -13,12 +13,38 @@ export function parseShare(url: string, passcode?: string): Source {
   if (/^[a-zA-Z0-9]+$/.test(url)) return { id: url, passcode }
   const m =
     /^https:\/\/pan\.quark\.cn(?::443)?\/s\/([a-z\d]+)\/?(?:\?[^#\s\\]*)?(?:#[^\s\\]*)?$/i.exec(url)
-  if (!m || url.trim() !== url) throw new AppError('invalid_input')
+  if (!m || url.trim() !== url)
+    throw new AppError('invalid_input', 'Invalid Quark share link. 分享链接无效。', {
+      recovery: 'Use the HTTPS pan.quark.cn share link or its ID. 请使用夸克分享链接或编号。',
+    })
   const pwd = new URL(url).searchParams.getAll('pwd')
-  if (pwd.length > 1) throw new AppError('invalid_input')
+  if (pwd.length > 1)
+    throw new AppError('invalid_input', 'Multiple passcodes in one link. 链接含多个提取码。', {
+      recovery: 'Supply one passcode. 请只提供一个提取码。',
+    })
   return { id: m[1], passcode: passcode ?? (pwd[0] || undefined) }
 }
 export const link = (id: string) => `https://pan.quark.cn/s/${id}`
+// Keep navigation parameters, but never echo access credentials or signatures.
+export function publicLink(url: string, id: string) {
+  if (!url.startsWith('https://')) return link(id)
+  const u = new URL(url)
+  const hasPassword = u.searchParams.has('pwd')
+  if (hasPassword) u.searchParams.delete('pwd')
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(u.search + u.hash)
+  } catch {
+    return link(id)
+  }
+  if (
+    /token|signature|auth|secret|cookie|credential|expires|session|passcode|password|pwd|(?:sig|sign|key|code)=|%[0-9a-f]{2}/i.test(
+      decoded,
+    )
+  )
+    return link(id)
+  return hasPassword ? u.href : url
+}
 export interface Handle extends Source {
   folder?: string
   matches?: [string, string][]
@@ -68,7 +94,11 @@ export async function resolve(
   input: { handle?: string; url?: string; passcode?: string },
 ): Promise<Handle> {
   if (input.url && !input.handle) return parseShare(input.url, input.passcode)
-  if (!input.handle || input.url) throw new AppError('invalid_input')
+  if (!input.handle || input.url)
+    throw new AppError(
+      'invalid_input',
+      'Supply one share link or handle. 请提供分享链接或句柄，二选一。',
+    )
   const principal = owner(ctx.principal)
   const row = await ctx.db
     .prepare(

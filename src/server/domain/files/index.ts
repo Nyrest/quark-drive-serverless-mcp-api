@@ -43,11 +43,11 @@ export const operations = [
     id: 'files.list',
     summary: 'List a folder',
     description:
-      'List direct children. Repeat with the same options and nextCursor as cursor until absent, even after empty pages. all aggregates by fingerprint within time and output limits.',
+      'List direct children. Repeat with the same options and nextCursor as cursor until absent, even after empty pages. all collects pages by exact FID.',
     zh: {
       summary: '浏览文件夹',
       description:
-        '列出直接子项。即使结果为空，也请使用相同选项和下一页游标继续，直到没有游标。开启 all 时按指纹去重。',
+        '列出直接子项。即使结果为空，也请使用相同选项和下一页游标继续，直到没有游标。开启 all 时按完整标识跨页去重。',
     },
     input: list,
     output: page,
@@ -67,11 +67,11 @@ export const operations = [
     id: 'files.search',
     summary: 'Search files',
     description:
-      'Keyword and intelligent search use the same endpoint. Keep the original words. Quark applies searchType and parentFid. We filter minBytes/maxBytes inclusively per page after retrieval. With all=true we keep the first row per fingerprint across pages before filtering. Size filters exclude rows without numeric sizes (missingSize). Follow the cursor even on empty pages. Set quiet=true to omit membership notices.',
+      'Keep the original query. Search collects exact FIDs across pages and filters sizes inclusively per page. Follow nextCursor even on empty pages. Use quiet=true for intermediate searches.',
     zh: {
       summary: '搜索文件',
       description:
-        '关键词与智能搜索共用接口。保留原始描述，由夸克按类型和文件夹搜索。本服务默认逐页按字节范围筛选（含边界）。开启 all 时先跨页按指纹保留首次出现的记录，再筛选。按大小筛选时，缺少数值大小的记录会排除并计数。空页也请继续翻页。开启 quiet 可隐藏会员提示。',
+        '保留原始查询，跨页按完整标识去重，逐页按大小筛选（含边界）。空页也请继续翻页。中间搜索请开启 quiet。',
     },
     input: search,
     output: page,
@@ -138,6 +138,8 @@ export const operations = [
           absolutePath: z.string().optional(),
           error: z.string().optional(),
           errno: z.number().optional(),
+          message: z.string().optional(),
+          recovery: z.string().optional(),
         }),
       ),
     }),
@@ -151,7 +153,10 @@ export const operations = [
         let created: string | undefined
         try {
           const row = await api.create(path, input.parentFid)
-          if (!nonempty(row.fid)) throw new AppError('upstream')
+          if (!nonempty(row.fid))
+            throw new AppError('upstream', 'Quark did not return the new folder ID.', {
+              recovery: 'Check the parent folder before creating it again.',
+            })
           created = row.fid
           const info = await api.info(created)
           return {
@@ -167,6 +172,12 @@ export const operations = [
             fid: created,
             error: created ? 'path_unavailable' : error.code,
             errno: error.options.upstream?.code,
+            message: created
+              ? (error.options.upstream?.message ?? 'Folder created but its path is unavailable.')
+              : error.message,
+            recovery: created
+              ? 'Look up the created folder by its ID.'
+              : error.body(ctx.requestId).error.recovery,
           }
         }
       })
@@ -193,6 +204,8 @@ export const operations = [
       taskId: fid.optional(),
       jobId: fid.optional(),
       targetFid: fid,
+      fids,
+      move_path: z.string().optional(),
     }),
     rest: { method: 'POST', path: '/files/move' },
     mcp: { tool: 'quark_files_change', action: 'move' },
@@ -201,13 +214,22 @@ export const operations = [
     async run(ctx, { fids, targetFid }) {
       const accountKey = await ctx.quark.accountKey()
       const jobId = crypto.randomUUID()
-      const row = await filesApi(ctx.quark, accountKey).move(fids, targetFid)
+      const api = filesApi(ctx.quark, accountKey)
+      const move_path =
+        targetFid === '0'
+          ? '/'
+          : await api
+              .info(targetFid)
+              .then((row) => strictPath(targetFid, row))
+              .catch(() => undefined)
+      const row = await api.move(fids, targetFid)
       const taskId = nonempty(row.task_id) ? row.task_id : undefined
-      if (row.finish === true || row.finish === 1)
-        return { data: { status: 'completed' as const, targetFid, taskId } }
-      if (!taskId) return { data: { status: 'unknown' as const, targetFid } }
+      if (!taskId || row.finish === true || row.finish === 1)
+        return { data: { status: 'completed' as const, fids, move_path, targetFid, taskId } }
       const job = await ctx.jobs.start('files.move', { accountKey, taskId, attempt: 0 }, jobId)
-      return { data: { status: 'accepted' as const, targetFid, taskId, jobId: job.id } }
+      return {
+        data: { status: 'accepted' as const, fids, move_path, targetFid, taskId, jobId: job.id },
+      }
     },
   }),
 ]

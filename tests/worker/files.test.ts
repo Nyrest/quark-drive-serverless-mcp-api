@@ -32,7 +32,7 @@ test('cursor preserves the full query object, omits secrets and deduplicates exa
     query_cursor: cursor,
   })
 })
-test('search crosses empty and duplicate-only pages before filtering, keeps the first fingerprint', async () => {
+test('search crosses empty and duplicate-only pages before filtering, keeps distinct full FIDs', async () => {
   const rows = [
     [{ fid: 'x|a', size: 5 }],
     [],
@@ -45,12 +45,12 @@ test('search crosses empty and duplicate-only pages before filtering, keeps the 
       data: { file_list, has_more: i < 3, search_id: 's' },
     })),
   )
-  const result = await f.call('files.search', { keyword: 'the beach', all: 'true', minBytes: '10' })
+  const result = await f.call('files.search', { keyword: 'the beach', minBytes: '10' })
   expect(result.data).toMatchObject({
-    retrieved: 3,
-    matched: 1,
+    retrieved: 4,
+    matched: 2,
     missingSize: 1,
-    files: [{ fid: 'z' }],
+    files: [{ fid: 'y|a' }, { fid: 'z' }],
     hasMore: false,
   })
   expect(f.sent[0]).toMatchObject({
@@ -90,19 +90,26 @@ test('omitted folder destination is discovered and individual errors kept', asyn
   })
   expect(f.sent[0].body).toEqual({ dir_path: 'a/b' })
 })
-test('moves distinguish ambiguity, acceptance and completion', async () => {
+test('moves resolve paths for synchronous and accepted results', async () => {
   const f = fixture(
+    { status: 0, data: { filename: 'folder', full_path: [{ file_name: 'parent' }] } },
     { status: 0, data: {} },
+    { status: -1, errno: 42 },
     { status: 0, data: { task_id: 'move' } },
     { status: 0, data: { status: 1 } },
     { status: 0, data: { status: 2 } },
+    { status: 0, data: { filename: 'folder' } },
     { status: 0, data: { finish: true } },
   )
   const input = { fids: ['a'], targetFid: 't' }
   await expect(
     f.call('files.move', { ...input, fids: Array(101).fill('a') }),
   ).rejects.toMatchObject({ code: 'invalid_input' })
-  expect((await f.call('files.move', input)).data.status).toBe('unknown')
+  expect((await f.call('files.move', input)).data).toMatchObject({
+    ...input,
+    status: 'completed',
+    move_path: '/parent/folder',
+  })
   expect((await f.call('files.move', input)).data).toMatchObject({
     status: 'accepted',
     taskId: 'move',
@@ -111,7 +118,7 @@ test('moves distinguish ambiguity, acceptance and completion', async () => {
   expect(await f.step()).toMatchObject({ status: 'completed' })
   expect((await f.call('files.move', input)).data.status).toBe('completed')
 })
-test('a retried cursor returns its own rows and excludes earlier fingerprints', async () => {
+test('a retried cursor returns its own rows and keeps new FIDs with earlier fingerprints', async () => {
   const first = Array.from({ length: 100 }, (_, i) => ({ fid: String(i) }))
   const second = Array.from({ length: 100 }, (_, i) => ({ fid: `s|${i}` }))
   const f = fixture(
@@ -126,9 +133,9 @@ test('a retried cursor returns its own rows and excludes earlier fingerprints', 
   const page = await f.call('files.search', next)
   expect(page.data.files).toHaveLength(100)
   expect((await f.call('files.search', next)).data).toEqual(page.data)
-  expect((await f.call('files.search', { ...base, cursor: page.nextCursor })).data.files).toEqual([
-    { fid: 'other' },
-  ])
+  expect(
+    (await f.call('files.search', { ...base, cursor: page.nextCursor })).data.files,
+  ).toMatchObject([{ fid: 't|1' }, { fid: 'other' }])
 })
 test('metadata includes self and strict ancestor names for multiple FIDs', async () => {
   const f = fixture({
@@ -143,7 +150,7 @@ test('metadata includes self and strict ancestor names for multiple FIDs', async
   expect(f.sent[0].query).toEqual({ fid: 'whole|id', fetch_full_path: 1 })
 })
 
-test('single page filters are documented and combined filtering keeps the first fingerprint across continuations', async () => {
+test('single page filters are documented and combined filtering keeps distinct full FIDs across continuations', async () => {
   const { operations } = await import('../../src/server/domain/files')
   const op = operations.find((o) => o.id === 'files.search')
   expect(op?.description).toMatch(/per page|each page/i)
@@ -162,10 +169,10 @@ test('single page filters are documented and combined filtering keeps the first 
   expect(first.nextCursor).toBeTruthy()
   now += 9000
   const last = await f.call('files.search', { ...query, cursor: first.nextCursor })
-  expect(last.data).toMatchObject({ files: [], retrieved: 1, matched: 0 })
+  expect(last.data).toMatchObject({ files: [{ fid: 'b|X' }], retrieved: 2, matched: 1 })
 })
 test.each(['files.list', 'files.search'])(
-  '%s projects only safe ancestor fields outermost first',
+  '%s retains full paths beside normalized ancestor fields',
   async (id) => {
     const full_path = Array.from({ length: 65 }, (_, i) => ({
       fid: String(i),
@@ -181,9 +188,10 @@ test.each(['files.list', 'files.search'])(
       },
     })
     const r = await f.call(id, id === 'files.search' ? { keyword: 'x' } : {})
-    expect(r.data.files).toEqual([
+    expect(r.data.files).toMatchObject([
       {
         fid: 'a',
+        full_path,
         ancestors: full_path.slice(0, 64).map((a) => ({ fid: a.fid, name: a.file_name })),
       },
       { fid: 'b' },
@@ -191,7 +199,7 @@ test.each(['files.list', 'files.search'])(
   },
 )
 test('search emits only the last applicable membership notice and retains a safe URL', async () => {
-  const url = 'https://pan.quark.cn/vip?source=search'
+  const url = 'https://pan.quark.cn/vip#/offer?source=search'
   const f = fixture(
     { status: 0, member_hint: 'earlier', data: { file_list: [], has_more: true, search_id: 's' } },
     {
@@ -202,18 +210,18 @@ test('search emits only the last applicable membership notice and retains a safe
     },
     { status: 0, data: { file_list: [], has_more: false } },
   )
-  const query = { keyword: 'x' }
+  const query = { keyword: 'x', all: false }
   const a = await f.call('files.search', query)
   const b = await f.call('files.search', { ...query, cursor: a.nextCursor })
   const c = await f.call('files.search', { ...query, cursor: b.nextCursor })
   expect(a.notice).toBeUndefined()
   expect(b.notice).toBeUndefined()
-  expect(c.notice).toMatchObject({ text: 'last', url })
+  expect(c.notice).toMatchObject({ text: `last\n\n[去升级](${url})`, url })
 })
 test('quiet suppresses notices on final answers and errors, and list never returns one', async () => {
   const hint = {
     member_hint: 'limit',
-    metadata: { skill_vip_url: 'https://pan.quark.cn/vip?source=search' },
+    metadata: { skill_vip_url: 'https://pan.quark.cn/vip#/offer?source=search' },
   }
   const f = fixture(
     { ...hint, status: 0, data: { file_list: [], has_more: false } },
@@ -239,6 +247,7 @@ test('search error retains the hint and code but drops unsafe upgrade links', as
 })
 test('a paused move resumes the known task without sending the move again', async () => {
   const f = fixture(
+    { status: -1, errno: 42 },
     { status: 0, data: { task_id: 'move' } },
     { status: -1, errno: 11000 },
     { status: 0, data: { status: 2 } },
@@ -250,5 +259,47 @@ test('a paused move resumes the known task without sending the move again', asyn
     resumable: true,
   })
   expect(await f.step()).toMatchObject({ status: 'completed' })
-  expect(f.sent.map((s) => s.method)).toEqual(['POST', 'GET', 'GET'])
+  expect(f.sent.map((s) => s.method)).toEqual(['GET', 'POST', 'GET', 'GET'])
+})
+
+test('search links work with empty sp, including the browse hint above five rows', async () => {
+  const f = fixture({
+    status: 0,
+    data: {
+      file_list: Array.from({ length: 6 }, (_, i) => ({ fid: String(i) })),
+      has_more: false,
+      total: 20,
+    },
+  })
+  const { data } = await f.call('files.search', { keyword: 'x' })
+  expect(data).toMatchObject({
+    total: 20,
+    checkAllLink: expect.stringMatching(/sp=$/),
+    browse_hint: expect.stringContaining('Quark'),
+  })
+  expect(data.check_all_link).toBe(data.checkAllLink)
+  expect(data.files).toHaveLength(6)
+  expect((data.files as { check_link: string }[])[0].check_link).toContain('sp=&preview_fid=0')
+})
+test('folder failures expose safe Quark diagnostics and recovery', async () => {
+  const f = fixture(
+    { status: -1, errno: 42, agent_msg: 'Name already exists' },
+    { status: -1, errno: 43, error_info: 'token=hidden' },
+  )
+  const { data } = await f.call('files.create_folders', { paths: ['a', 'b'] })
+  expect(data.results).toMatchObject([
+    { errno: 42, message: 'Name already exists', recovery: expect.stringContaining('parent') },
+    { errno: 43, message: 'Could not create the folder.' },
+  ])
+})
+test.each([
+  ['files.list', {}, 'list the folder'],
+  ['files.search', { keyword: 'x' }, 'search'],
+  ['files.move', { fids: ['file'], targetFid: '0' }, 'move the files'],
+] as const)('%s has a specific fallback', async (id, input, part) => {
+  const f = fixture({ status: -1, errno: 42000 })
+  await expect(f.call(id, input)).rejects.toMatchObject({
+    message: expect.stringContaining(part),
+    options: { upstream: { code: 42000 }, recovery: expect.any(String) },
+  })
 })

@@ -58,16 +58,24 @@ export const operations = [
     idempotent: false,
     summary: 'Ask about files',
     description:
-      'Start one summary or question for up to 100 files or folders. This may consume quota. Never split or retry. Check assistant_result with the job ID.',
+      'Start one summary or question for up to 100 IDs and 10,000 files including folder contents. This may consume quota. Never split or retry. Check assistant_result with the job ID.',
     zh: {
       summary: '询问文件内容',
       description:
-        '对最多 100 个文件或文件夹进行总结或问答。可能消耗额度，请勿拆分或重试。使用任务编号查询结果。',
+        '对最多 100 个编号（含目录内容共限 10,000 个文件）进行总结或问答。可能消耗额度，请勿拆分或重试。使用任务编号查询结果。',
     },
     input: z.strictObject({
       intent: z.enum(['summary', 'qa']),
-      query: z.string().regex(/\S/),
-      fids: z.array(z.string().regex(/\S/)).min(1),
+      query: z.preprocess(
+        (value) => value ?? '',
+        z.string().regex(/\S/, 'Enter the question or summary request. 请填写问题或总结要求。'),
+      ),
+      fids: z.preprocess(
+        (value) => value ?? [],
+        z
+          .array(z.string().regex(/\S/, 'Replace the blank file ID. 请补全文件编号。'))
+          .min(1, 'Select files or folders for the assistant. 请为助手选择文件或文件夹。'),
+      ),
     }),
     output: z.object({ jobId: z.string(), ...jobFields }),
     rest: { method: 'POST', path: '/assistant' },
@@ -78,11 +86,18 @@ export const operations = [
       if (ask.fids.length > 100)
         throw new AppError(
           'invalid_input',
-          'At most 100 files or folders per request. 每次最多选择 100 个文件或文件夹。',
+          `Selected ${ask.fids.length} IDs, maximum 100. 已选 ${ask.fids.length} 个编号，上限为 100。`,
           {
             recovery:
               'Review your selection. Do not split it to bypass quota. 请检查选择，请勿拆分绕过额度。',
-            upstream: { code: -1506, message: 'Too many files or folders. 文件或文件夹过多。' },
+            issues: [
+              { path: 'fid_count', message: String(ask.fids.length) },
+              { path: 'max_fid_count', message: '100' },
+            ],
+            upstream: {
+              code: -1506,
+              message: 'Too many files or folders. 文件或文件夹过多。',
+            },
           },
         )
       const job = await ctx.jobs.start('assistant.ask', {

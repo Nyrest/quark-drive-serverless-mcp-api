@@ -75,7 +75,7 @@ export async function updateBinding(ctx: OpContext, input: { url: string }) {
   let page = 1
   if (revision) {
     for (;;) {
-      const current = await changes(api, id, token, page++)
+      const current = await changes(api, id, token, page++, input.url)
       snapshot.updates ??= current
       if (current.total !== snapshot.updates.total || current.outcome !== snapshot.updates.outcome)
         throw new AppError('conflict')
@@ -90,7 +90,7 @@ export async function updateBinding(ctx: OpContext, input: { url: string }) {
   }
   if (!revision || rows.length) {
     const dir = shareData(await api.dir(id), [token])
-    snapshot.destination = required(dir.pdir_fid)
+    snapshot.destination = required(dir.pdir_fid, 'saved folder ID / 转存目录编号')
     snapshot.savePath = await resolvePath(api, snapshot.destination, dir.pdir_name)
   }
   if (snapshot.updates) snapshot.updates.items = rows

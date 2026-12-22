@@ -1,17 +1,21 @@
 import { createFileRoute } from '@tanstack/react-router'
+import { QRCodeSVG } from 'qrcode.react'
+import { ChevronDown } from 'lucide-react'
+import { Input } from '@/components/ui/input'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useI18n } from '@/i18n'
 import { account, health, needsReconnect } from '@/lib/data'
 import {
   getUpgradeLink,
+  submitConnectionCode,
   renewConnection,
   unbindGuide,
   disconnectQuark,
   decommissionQuark,
 } from '@/server/functions/connection'
 import { Settings } from '@/components/settings'
-import { Region, Confirm, useAction, useNow } from '@/components/shared'
+import { CopyValue, Region, Confirm, useAction, useNow } from '@/components/shared'
 import { Identity } from '@/components/account'
 import { Thin } from '@/components/line'
 import { Button } from '@/components/ui/button'
@@ -82,6 +86,87 @@ function Renew({ generation }: { generation: number }) {
     </div>
   )
 }
+function ManageAccess({ live }: { live: boolean }) {
+  const { t } = useI18n()
+  const [url, setUrl] = useState('')
+  const [code, setCode] = useState('')
+  const client = useQueryClient()
+  const guide = useAction(async () => setUrl(await unbindGuide()), 'common.failed', false)
+  const manual = useAction(
+    async () => {
+      const result = await submitConnectionCode({ data: { code } })
+      if (result.phase !== 'connected') throw Error()
+      setCode('')
+      await client.invalidateQueries({ queryKey: health.queryKey })
+    },
+    'settings.codeFailed',
+    false,
+  )
+  return (
+    <div className="stack">
+      <div className="row">
+        <Button
+          variant="outline"
+          {...guide.props}
+          aria-expanded={!!url}
+          onClick={() => (url ? setUrl('') : guide.run())}
+        >
+          {t('settings.unbind')}
+        </Button>
+        {guide.alert}
+      </div>
+      {url && (
+        <div className="stack">
+          <p>{t('settings.appOnly')}</p>
+          <p className="danger">{t('settings.allGrants')}</p>
+          <QRCodeSVG
+            className="qr"
+            value={url}
+            size={232}
+            marginSize={4}
+            role="img"
+            title={t('settings.unbindQr')}
+            aria-label={t('settings.unbindQr')}
+          />
+          <p>{t('settings.manualPath')}</p>
+          <CopyValue value={url} />
+        </div>
+      )}
+      {live && (
+        <details>
+          <summary>
+            {t('connect.manual')}
+            <ChevronDown aria-hidden />
+          </summary>
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault()
+              manual.run()
+            }}
+          >
+            <label htmlFor="quark-replacement-code">
+              {t('connect.code')}
+              <Input
+                id="quark-replacement-code"
+                type="password"
+                required
+                maxLength={4096}
+                autoComplete="off"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+              />
+            </label>
+            {manual.alert}
+            <Button variant="outline" {...manual.props}>
+              {t('settings.replace')}
+            </Button>
+          </form>
+        </details>
+      )}
+    </div>
+  )
+}
 function Drive() {
   const { t, date, lang } = useI18n(),
     q = useQuery(health),
@@ -95,7 +180,6 @@ function Drive() {
     'common.failed',
     false,
   )
-  const guide = useAction(async () => location.assign(await unbindGuide()), 'common.failed', false)
   return (
     <Settings>
       <Region q={q}>
@@ -180,12 +264,7 @@ function Drive() {
                     {live && <Renew generation={generation} />}
                   </section>
                   <section className="panel rows">
-                    <div className="row">
-                      <Button variant="outline" {...guide.props} onClick={guide.run}>
-                        {t('settings.unbind')}
-                      </Button>
-                      {guide.alert}
-                    </div>
+                    <ManageAccess key={generation} live={live} />
                     <div className="row access-row">
                       <div>
                         <h3>{t('common.disconnect')}</h3>

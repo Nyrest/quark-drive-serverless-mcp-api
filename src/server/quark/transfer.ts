@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { AppError } from '../../shared/errors'
 import type { OpContext } from '../registry/operation'
-import { requireData, safeNotice } from './envelope'
+import { requireData } from './envelope'
 import type { QuarkReply } from './gateway'
 import { allowedUrl, restrictedFetch } from './hosts'
 
@@ -23,20 +23,15 @@ export function unexpected(fields: string[]) {
 // echo a challenge, task identifier, signed link or authorization material.
 export function uploadData(reply: QuarkReply, secrets: string[] = []) {
   try {
-    return requireData(reply)
+    return requireData(reply, secrets)
   } catch (error) {
-    if (error instanceof AppError && error.options.upstream) {
-      const { body } = reply
-      error.options.notice = safeNotice(body, secrets)
-      const message = body.agent_msg || body.error_info || body.errorInfo
-      if (
-        typeof message === 'string' &&
-        message.length <= 512 &&
-        !/https?:|[\r\n]|authorization|x-pan-/i.test(message)
-      ) {
-        const safe = safeNotice({ member_hint: message }, secrets)
-        if (safe?.text && safe.text !== '[redacted]') error.options.upstream.message = safe.text
-      }
+    if (error instanceof AppError) {
+      const code = error.options.upstream?.code
+      if (code === 32003)
+        error.options.recovery = 'Free up space or increase your storage. 请清理网盘或扩容。'
+      if (code === 32004)
+        error.options.recovery =
+          'Choose a smaller file or increase the single-file limit. 请选择较小文件或提升单文件上限。'
     }
     throw error
   }
@@ -167,7 +162,7 @@ export async function lookup(ctx: OpContext, fid: string, accountKey: string) {
     const data = upstream(
       z.object({
         size: z.coerce.number().int().nonnegative(),
-        file_name: z.string().min(1).max(1024),
+        file_name: z.string().max(1024).nullish(),
         updated_at: z.coerce.number().int().nonnegative().nullish().catch(undefined),
         download_url: z.string(),
       }),
@@ -192,7 +187,7 @@ export async function lookup(ctx: OpContext, fid: string, accountKey: string) {
         url: data.download_url,
         expiresAt,
         size: data.size,
-        name: data.file_name,
+        name: data.file_name || fid,
         fid,
         sourceUpdatedAt: data.updated_at ?? undefined,
       }

@@ -7,7 +7,7 @@ import { saveSnapshot } from '../files/storage'
 import { retryWarning, windowMs } from './jobs'
 import { entry, error, output, random } from './journal'
 import { digest, issue, preview, previewSchema, scope } from './plan'
-import { journalState, selected, storage, type Task } from './store'
+import { offline, journalState, selected, storage, type Task } from './store'
 
 const taskId = z.uuid(),
   candidateId = z.string().min(1).max(100),
@@ -37,7 +37,11 @@ function view(id: string, t: Task) {
     data: status.parse({
       taskId: id,
       status: t.status,
-      resumable: t.pause?.resumable ?? false,
+      // Only the domain resume operation can authorize replay of an uncertain batch.
+      resumable:
+        t.error?.code === 'outcome_unknown' ||
+        t.error?.code === 'DISPATCH_UNCERTAIN' ||
+        !!t.pause?.resumable,
       pauseReason: t.pause?.pauseReason,
       recovery: t.error?.recovery,
       phase: t.phase,
@@ -53,8 +57,17 @@ function view(id: string, t: Task) {
     }),
   }
 }
-async function load(ctx: OpContext, id: string) {
-  const account = ctx.accountKey ?? (await ctx.quark.accountKey())
+async function draftAccount(ctx: OpContext) {
+  try {
+    return await ctx.quark.accountKey()
+  } catch (e) {
+    if (e instanceof AppError && ['not_connected', 'disconnected', 'reconnect'].includes(e.code))
+      return offline
+    throw e
+  }
+}
+async function load(ctx: OpContext, id: string, draft = false) {
+  const account = ctx.accountKey ?? (await (draft ? draftAccount(ctx) : ctx.quark.accountKey()))
   const store = storage(ctx.env, ctx.principal, id, account)
   return { store, task: await store.load(), account }
 }
@@ -99,7 +112,6 @@ async function launch(
       conflict('PLAN_CHANGED')
   } else if (!task.phase) conflict('PLAN_MISSING')
   const undo = mode === 'undo' && task.phase !== 'undo'
-  if (!undo && task.error?.code === 'outcome_unknown') throw new AppError('outcome_unknown')
   if (task.status === 'running' && task.jobId) {
     const jobId = task.jobId
     const job = await ctx.jobs.get(jobId).catch((e) => {
@@ -136,7 +148,16 @@ async function launch(
       if (!value) conflict('PROPOSAL_INVALID')
       if (!task.phase) {
         const errors = await scope(value, ctx.quark, account)
-        if (errors.length) conflict(`${errors[0].code} ${errors[0].field}`)
+        if (errors.length) {
+          const { code, field, msg, hint, req_id } = errors[0]
+          throw new AppError('conflict', [code, field, msg].filter(Boolean).join(' '), {
+            recovery: hint,
+            upstream:
+              typeof code === 'number'
+                ? { code, message: msg ?? 'Folder check failed. 目录校验失败。', requestId: req_id }
+                : undefined,
+          })
+        }
         task.phase = 'forward'
         task.organizeId = random(16)
         append.push(
@@ -197,7 +218,7 @@ export const operations = [
     async run(ctx) {
       const id = crypto.randomUUID()
       const task: Task = { candidates: [], status: 'draft' }
-      await storage(ctx.env, ctx.principal, id, await ctx.quark.accountKey()).save(
+      await storage(ctx.env, ctx.principal, id, await draftAccount(ctx)).save(
         task,
         [],
         [],
@@ -225,12 +246,11 @@ export const operations = [
               ),
           }),
         )
-        .min(1)
-        .max(100),
+        .min(1),
     }),
     output: z.object({ taskId, candidates: z.array(z.object({ candidateId, digest: hash })) }),
     async run(ctx, { taskId: id, candidates }) {
-      const { task, store } = await load(ctx, id)
+      const { task, store } = await load(ctx, id, true)
       editable(task)
       if (
         new Set(candidates.map((c) => c.candidateId)).size !== candidates.length ||
@@ -266,7 +286,10 @@ export const operations = [
       'Validate draft candidates and verify folder paths. Review all preview pages before approving.',
       '校验草稿及文件夹路径。批准前请查看所有预览页。',
     ),
-    input: taskInput.extend({ candidateIds: z.array(candidateId).min(1).max(100).optional() }),
+    input: taskInput.extend({
+      candidateIds: z.array(candidateId).min(1).optional(),
+      cursor: z.string().regex(/^\d+$/).optional(),
+    }),
     output: z.object({
       taskId,
       proposal_count: z.number(),
@@ -281,16 +304,20 @@ export const operations = [
         }),
       ),
     }),
-    async run(ctx, { taskId: id, candidateIds }) {
-      const { task, store, account } = await load(ctx, id)
+    async run(ctx, { taskId: id, candidateIds, cursor }) {
+      const { task, store, account } = await load(ctx, id, true)
       if (task.phase === 'undo') conflict('TASK_REVERTED')
-      const list = candidateIds
+      const candidates = candidateIds
         ? Array.from(new Set(candidateIds), (c) => selected(task, c))
         : task.candidates
+      const start = Number(cursor ?? 0)
+      const list = candidates.slice(start, start + 100)
       if (!list.length) throw new AppError('invalid_input')
       const results = []
       for (const c of list) {
         const { value, errors } = await store.candidate(c)
+        if (account === offline && (value?.target_root || value?.source_scope?.length))
+          throw new AppError('not_connected')
         if (value) errors.push(...(await scope(value, ctx.quark, account)))
         if (task.phase && task.approval?.digest !== c.digest)
           errors.unshift({
@@ -326,10 +353,12 @@ export const operations = [
       return {
         data: {
           taskId: id,
-          proposal_count: results.length,
+          proposal_count: candidates.length,
           code: results.some((r) => !r.valid) ? ('PROPOSAL_INVALID' as const) : undefined,
           results,
         },
+        nextCursor:
+          start + list.length < candidates.length ? String(start + list.length) : undefined,
       }
     },
   }),
@@ -343,7 +372,7 @@ export const operations = [
     input: taskInput.extend({ candidateId, cursor: z.string().regex(/^\d+$/).optional() }),
     output: previewSchema,
     async run(ctx, { taskId: id, candidateId, cursor }) {
-      const { task, store } = await load(ctx, id)
+      const { task, store } = await load(ctx, id, true)
       const c = selected(task, candidateId)
       const { value } = await store.candidate(c)
       if (!c.checked || !value) conflict('CHECK_REQUIRED')
@@ -384,8 +413,8 @@ export const operations = [
   defineOperation({
     ...operation(
       'resume',
-      'Resume an interrupted apply or undo only with explicit permission. Check Quark Drive first. The same batch IDs are reused and Quark’s duplicate handling is unverified.',
-      '先检查夸克网盘，获得明确同意后再继续整理或撤销。将沿用原批次编号，夸克对重复批次编号的处理方式尚未验证。',
+      'With explicit permission, continue apply or undo using the original batch ID.',
+      '明确同意后，沿用原批次编号继续整理或撤销。',
     ),
     input: taskInput,
     output: status,

@@ -701,12 +701,31 @@ test('ambiguous renewal TTL stays unknown even after both candidate deadlines', 
     })
   })
 })
-test('healthy renewable access refuses a replacement binding', async () => {
-  const fake = script(ok(page), ok(grant))
+test('ordinary login validates the nickname and manual login replaces a healthy grant', async () => {
+  const fake = script(
+    ok(page),
+    ok(grant),
+    ok({ user_id: 'one', nickname: 'Owner' }),
+    ok({ ...grant, user_id: 'two', status: 'install_confirmed' }),
+    ok({ skill_vip_url: 'https://pan.quark.cn/#/vip' }),
+  )
   await fixture(fake.send, async (a) => {
     await login(a)
-    await expect(a.binding('a', 'start')).rejects.toMatchObject({ code: 'conflict' })
-    expect(fake.calls).toHaveLength(2)
+    await expect(a.binding('a', 'start')).rejects.toMatchObject({
+      code: 'conflict',
+      message: expect.stringContaining('Owner'),
+    })
+    expect(await a.binding('b', 'manual', 'new-code')).toMatchObject({
+      userId: 'two',
+      status: 'install_confirmed',
+      skill_vip_url: 'https://pan.quark.cn/#/vip',
+    })
+    expect(await a.status()).toMatchObject({
+      generation: 2,
+      userId: 'two',
+      msg: expect.stringContaining('All files'),
+    })
+    expect(fake.calls).toHaveLength(5)
   })
 })
 test.each(['refresh_token', 'device_id'] as const)(
@@ -851,5 +870,14 @@ test('second confirmation with a fresh deadline can restore expired access', asy
     tick(3600001)
     await login(a)
     expect(await a.status()).toMatchObject({ phase: 'connected', expiresAt: deadline })
+  })
+})
+
+test('repeated logout without a grant is a no-op', async () => {
+  const f = script()
+  await fixture(f.send, async (a) => {
+    for (let i = 0; i < 2; i++)
+      expect(await a.disconnect(true, 0)).toEqual({ revoked: false, removed: false })
+    expect(f.calls).toHaveLength(0)
   })
 })

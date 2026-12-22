@@ -120,6 +120,7 @@ test('account reads and explicit decommission', async () => {
     ok({}),
     ok({ nickname: 'fixture' }),
     ok({ skill_vip_url: 'https://pan.quark.cn/vip' }),
+    ok({}),
   )
   for (const op of ['status', 'info', 'benefits', 'upgrade_link', 'connect', 'unbind_guide'])
     await run(`account.${op}`, false)
@@ -134,6 +135,7 @@ test('file discovery, folder creation and move', async () => {
     ok({ fid: 'one', filename: 'one', full_path: [] }),
     ok({ fid: 'new' }),
     ok({ fid: 'new', filename: 'folder', full_path: [] }),
+    ok({ fid: 'folder', filename: 'folder', full_path: [] }),
     success,
   )
   for (const op of ['read_text', 'list', 'search', 'metadata']) await run(`files.${op}`, false)

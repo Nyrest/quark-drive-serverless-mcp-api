@@ -44,6 +44,15 @@ export default {
     'Disconnect this service and stop automatic renewals. Your files stay in Quark Drive. This doesn’t revoke access in Quark.',
   remove:
     'Revoke access in Quark and remove the saved connection. Connected apps will lose access to your drive. Your files and dashboard account stay intact.',
+  appOnly:
+    'Scan the code or open the link in the standalone Quark Drive app. Avoid opening it in a browser.',
+  allGrants:
+    'Unbinding ends all Quark Drive authorizations on this device. You’ll need to authorize them again.',
+  unbindQr: 'Scan with Quark Drive to manage authorization',
+  manualPath:
+    'If you can’t scan, open Quark Drive → Me → Login authorization → Drive Skill authorization.',
+  replace: 'Replace current connection',
+  codeFailed: 'Couldn’t connect. Check the authorization code or request a new one.',
   unbind: 'Manage authorization in Quark',
   error: 'Quark reported a problem ({code}). Check the connection and try again.',
   tokens: 'Access tokens',

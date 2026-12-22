@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { AppError, type Notice } from '../../../shared/errors'
+import { identity as service, uploadAgents } from '../../quark/auth'
+import { filesApi } from '../../quark/files'
 import { safeNotice } from '../../quark/envelope'
 import type { QuarkReply } from '../../quark/gateway'
 import { freeName, grants, outcome, upstream, uploadData } from '../../quark/transfer'
@@ -45,6 +47,7 @@ export const createInput = z.strictObject({
     .max(128)
     .regex(/^[\w.+-]+\/[\w.+-]+$/)
     .optional(),
+  agentId: z.enum(uploadAgents).optional(),
   mtimeMs: bytes.optional(),
   directory: z.boolean().optional(),
   parentFid: fid.optional(),
@@ -58,7 +61,19 @@ export function strategy(size: number) {
 // the account gate are evidence that the mutation did not reach Quark.
 async function send(job: Job, dispatch: () => Promise<QuarkReply>) {
   try {
-    return await dispatch()
+    const reply = await dispatch()
+    if (
+      typeof reply.body.status === 'number' &&
+      reply.body.status !== 0 &&
+      !job.r.directory &&
+      reply.body.errno !== 43009 &&
+      !reply.accepted
+    ) {
+      job.r.status = 'failed'
+      job.r.errorCode = String(reply.body.errno ?? reply.httpStatus)
+      await job.save()
+    }
+    return reply
   } catch (error) {
     if (
       error instanceof AppError &&
@@ -83,6 +98,13 @@ async function send(job: Job, dispatch: () => Promise<QuarkReply>) {
     throw new AppError('outcome_unknown')
   }
 }
+function destinationError(error: unknown, r: Transfer) {
+  return !r.parentFid &&
+    error instanceof AppError &&
+    /upload dir blank/i.test(error.options.upstream?.message ?? '')
+    ? new AppError('destination_required', undefined, error.options)
+    : error
+}
 export async function createUpload(ctx: OpContext, input: z.output<typeof createInput>) {
   const { name, size, directory = false, parentId, mtimeMs, policy } = input
   let parentFid = input.parentFid
@@ -106,6 +128,7 @@ export async function createUpload(ctx: OpContext, input: z.output<typeof create
     id: crypto.randomUUID(),
     direction: 'upload',
     name: target ?? name,
+    sourceName: target && target !== name ? name : undefined,
     size,
     mtimeMs,
     directory,
@@ -121,7 +144,11 @@ export async function createUpload(ctx: OpContext, input: z.output<typeof create
   const dot = name.lastIndexOf('.')
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
   const mime = input.mime ?? (Object.hasOwn(types, ext) ? types[ext] : 'application/octet-stream')
-  const result = await insert(ctx, r, { accountKey, mime })
+  const result = await insert(ctx, r, {
+    accountKey,
+    mime,
+    agentId: input.agentId,
+  })
   if (directory && target) {
     result.record = await locked(ctx, r.id, async (job) => {
       const { r, s, save } = job
@@ -152,7 +179,7 @@ export async function createUpload(ctx: OpContext, input: z.output<typeof create
             ? String(error.options.upstream?.code ?? error.code)
             : 'upstream'
         await save()
-        throw error
+        throw destinationError(error, r)
       }
       await save()
       return terminal(job)
@@ -214,6 +241,18 @@ async function complete(ctx: OpContext, job: Job, id: unknown, instant: boolean,
   delete s.finishing
   await save()
   await ctx.db.prepare('DELETE FROM transfer_parts WHERE job=?').bind(r.id).run()
+  try {
+    const info = await filesApi(ctx.quark, s.accountKey).info(r.fid)
+    if (Array.isArray(info.full_path)) {
+      const names = info.full_path.map((p) => p.file_name ?? Object.values(p)[0])
+      if (names.every((n) => typeof n === 'string' && !/https?:|qdm_|bearer |[\r\n]/i.test(n))) {
+        r.fullPath = ['夸克网盘', ...names].join('/')
+        await save()
+      }
+    }
+  } catch {
+    // Metadata is optional. A failed lookup must never cause another upload.
+  }
   return terminal(job)
 }
 export async function pre(ctx: OpContext, input: z.output<typeof preInput>) {
@@ -255,7 +294,7 @@ export async function pre(ctx: OpContext, input: z.output<typeof preInput>) {
           format_type: s.mime,
           parallel_upload: true,
           hash_update: !form,
-          agent_id: 'quark-drive',
+          agent_id: s.agentId ?? service.agent_id,
           ...(r.parentFid ? { pdir_fid: r.parentFid } : {}),
           proof_version: 'v1',
           proof_seed1: c.seed1,
@@ -283,18 +322,13 @@ export async function pre(ctx: OpContext, input: z.output<typeof preInput>) {
     try {
       accepted = uploadData(reply, secrets)
     } catch (error) {
-      // Quark keeps default folders only for the agents it lists. Ask, never pick root.
-      if (
-        !r.parentFid &&
-        error instanceof AppError &&
-        /upload dir blank/i.test(error.options.upstream?.message ?? '')
-      ) {
+      const cause = destinationError(error, r)
+      if (cause instanceof AppError && cause.code === 'destination_required') {
         r.status = 'failed'
-        r.errorCode = 'destination_required'
+        r.errorCode = cause.code
         await save()
-        throw new AppError('destination_required')
       }
-      throw error
+      throw cause
     }
     const data = upstream(outcome, accepted)
     if (data.finish && data.fid)
@@ -360,10 +394,11 @@ export async function hash(ctx: OpContext, input: z.output<typeof hashInput>) {
 export async function resume(ctx: OpContext, id: string) {
   return locked(ctx, id, async (job) => {
     const { s, r, save } = job
-    if (ended(r) || r.status === 'publishing') return terminal(job)
+    if (ended(r) || r.status === 'publishing') return r
     if (r.recovery && !s.task) throw new AppError('outcome_unknown')
     if (r.directory) throw new AppError('conflict')
     if (s.accountKey !== (await ctx.quark.accountKey())) throw new AppError('account_changed')
+    if (!r.recovery) delete r.errorCode
     if (r.direction === 'download') {
       // A new client process must discard extents when there is no way to
       // identify the old representation. Only a range from zero can re-pin it.

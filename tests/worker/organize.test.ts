@@ -1,6 +1,7 @@
 import { applyD1Migrations, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { beforeAll, expect, test } from 'vitest'
+import { AppError } from '../../src/shared/errors'
 import { run } from '../../src/server/domain/organize/jobs'
 import { digest } from '../../src/server/domain/organize/plan'
 import { storage } from '../../src/server/domain/organize/store'
@@ -314,14 +315,25 @@ test('task before business code, 43202, same-batch replay, undo of ambiguous par
   expect(sent[3]).toEqual(sent[0])
   await step()
   expect((await step()).status).toBe('unknown')
-  await expect(call('organize.resume', { taskId })).rejects.toMatchObject({
-    code: 'outcome_unknown',
+  expect((await step()).status).toBe('unknown')
+  expect(sent).toHaveLength(5)
+  expect((await call('organize.status', { taskId })).data).toMatchObject({
+    resumable: true,
+    error: { code: 'outcome_unknown' },
   })
+  await call('organize.resume', { taskId })
+  responses.push(Error('lost again'))
+  expect((await step()).status).toBe('unknown')
+  expect(sent[5]).toEqual(sent[4])
   await undo()
-  responses.push(success, success, partial)
-  for (let i = 0; i < 6; i++) await step()
-  expect(sent[5].body?.batch_id).toBe(sent[4].body?.batch_id)
-  expect(sent[6].body?.batch_id).toBe(sent[0].body?.batch_id)
+  responses.push(Error('lost undo'), success, success, partial)
+  await step()
+  expect((await step()).status).toBe('unknown')
+  await call('organize.resume', { taskId })
+  for (let i = 0; i < 5; i++) await step()
+  expect(sent[6].body?.batch_id).toBe(sent[4].body?.batch_id)
+  expect(sent[7]).toEqual(sent[6])
+  expect(sent[8].body?.batch_id).toBe(sent[0].body?.batch_id)
   expect((await call('organize.status', { taskId })).data.status).toBe('completed')
 })
 test('account switch stops work, timeout pauses, backoff tops out at 30 seconds', async () => {
@@ -345,10 +357,24 @@ test('account switch stops work, timeout pauses, backoff tops out at 30 seconds'
 test('failed directory dependency never moves to an invented destination', async () => {
   const { call, step, input, responses, sent } = await draft()
   await call('organize.apply', input)
-  responses.push(success)
+  responses.push({
+    status: 0,
+    data: {
+      finish: true,
+      dir_results: {
+        '/a/b': { status: 'failed', msg: 'blocked', token: 'private' },
+      },
+    },
+  })
   await step()
   await step()
   expect((await step()).summary).toBe('DEPENDENCY_UNAVAILABLE')
+  const result = await call('organize.status', { taskId: input.taskId })
+  expect(result.data.error).toMatchObject({
+    api_path: '/open/v1/dir/batch',
+    dir_result: { status: 'failed', msg: 'blocked' },
+  })
+  expect(JSON.stringify(result)).not.toContain('private')
   expect(sent).toHaveLength(1)
 })
 
@@ -426,4 +452,78 @@ test('failed proposal receipt leaves only expiring chunks, retry promotes all ch
       .first('n'),
   ).toBeGreaterThan(1)
   await store.candidate(candidate)
+})
+
+test('unbound draft checks more than 100 proposals and pins the account on approval', async () => {
+  const { ctx, call, sent } = fixture()
+  ctx.quark.accountKey = async () => {
+    throw new AppError('disconnected')
+  }
+  const { taskId } = (await call('organize.init')).data
+  const candidates = Array.from({ length: 101 }, (_, i) => ({
+    candidateId: String(i),
+    proposal: raw,
+  }))
+  await call('organize.propose', { taskId, candidates })
+  const input = { taskId, candidateIds: candidates.map((c) => c.candidateId) }
+  const first = await call('organize.check', input)
+  expect(first.nextCursor).toBe('100')
+  expect((await call('organize.check', { ...input, cursor: first.nextCursor })).data).toMatchObject(
+    { proposal_count: 101, results: [{ valid: true }] },
+  )
+  expect(sent).toHaveLength(0)
+  ctx.quark.accountKey = async () => 'bound'
+  const approval = { taskId, candidateId: '100', digest: await digest(raw) }
+  await call('organize.approve', approval)
+  await call('organize.apply', approval)
+  ctx.quark.accountKey = async () => 'different'
+  await expect(call('organize.status', { taskId })).rejects.toMatchObject({
+    code: 'account_changed',
+  })
+})
+test('folder check retains Quark diagnostics without exposing unsafe text', async () => {
+  const f = fixture()
+  const { taskId } = (await f.call('organize.init')).data
+  await f.call('organize.propose', {
+    taskId,
+    candidates: [
+      { candidateId: 'one', proposal: { ...raw, source_scope: [{ fid: 'a', path: '/a' }] } },
+    ],
+  })
+  f.responses.push({ status: -1, errno: 35, error_info: 'folder unavailable', req_id: 'trace' })
+  expect((await f.call('organize.check', { taskId })).data).toMatchObject({
+    results: [
+      {
+        valid: false,
+        errors: [
+          {
+            source: 'server',
+            code: 35,
+            api_path: '/open/v1/file/info',
+            msg: 'folder unavailable',
+            req_id: 'trace',
+            hint: expect.any(String),
+          },
+        ],
+      },
+    ],
+  })
+})
+test('organization retains business details and redacts unsafe hints', async () => {
+  const f = await draft()
+  await f.call('organize.apply', f.input)
+  f.responses.push({
+    errno: 77,
+    error_info: 'folder blocked',
+    data: { hint: 'token=private' },
+  })
+  await f.step()
+  await f.step()
+  expect((await f.call('organize.status', { taskId: f.taskId })).data.error).toMatchObject({
+    source: 'server',
+    code: 77,
+    msg: 'folder blocked',
+    hint: '[redacted]',
+    api_path: '/open/v1/dir/batch',
+  })
 })
