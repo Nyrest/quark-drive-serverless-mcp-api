@@ -290,6 +290,13 @@ test('missing ack, authoritative ETags across pages, grant renewal and 43009', a
     'upload_finish',
   ])
 })
+test('explains the download size limit', async () => {
+  const { ctx, replies } = fake(1)
+  replies.push(response(null, 23018))
+  await expect(createDownload(ctx, 'big')).rejects.toMatchObject({
+    options: { upstream: { code: 23018 }, recovery: expect.stringContaining('Quark app') },
+  })
+})
 test('finish quotes the bare ETags Quark lists on resume', async () => {
   const { ctx, begin, replies, calls } = fake(2 * P)
   const task = await begin()

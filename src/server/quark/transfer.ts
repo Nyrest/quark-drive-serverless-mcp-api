@@ -29,6 +29,9 @@ export function uploadData(reply: QuarkReply, secrets: string[] = []) {
       const code = error.options.upstream?.code
       if (code === 32003)
         error.options.recovery = 'Free up space or increase your storage. 请清理网盘或扩容。'
+      if (code === 23018)
+        error.options.recovery =
+          'Quark limits the size of files this connection can download. Download this one in the Quark app. 夸克限制了此连接可下载的文件大小，请在夸克 App 中下载此文件。'
       if (code === 32004)
         error.options.recovery =
           'Choose a smaller file or increase the single-file limit. 请选择较小文件或提升单文件上限。'
@@ -166,7 +169,7 @@ export async function lookup(ctx: OpContext, fid: string, accountKey: string, ag
         updated_at: z.coerce.number().int().nonnegative().nullish().catch(undefined),
         download_url: z.string(),
       }),
-      requireData(
+      uploadData(
         await ctx.quark.request({
           accountKey,
           method: 'POST',
