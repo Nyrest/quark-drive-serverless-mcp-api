@@ -352,7 +352,7 @@ class Client:
         for i in range(4):
             try:
                 with self.service('/api/v1' + path, method, headers, body) as r:
-                    if method == 'GET' and r.status in (429, 502, 503, 504) and i < 3 and raw is None:
+                    if (r.status == 429 or method == 'GET' and r.status in (502, 503, 504)) and i < 3 and raw is None:
                         backoff(i)
                         continue
                     if not 200 <= r.status < 300:
@@ -372,8 +372,13 @@ class Client:
                     self.notice(result, terminal)
                     return result
             except NETWORK:
-                if method != 'GET' or i == 3 or raw is not None:
+                # The service replays a repeated Idempotency-Key, so a lost reply is safe to ask for again.
+                if i == 3 or raw is not None:
                     raise Error('network') from None
+                if path.endswith('/publish'):
+                    # This conditional transition can be repeated even if the
+                    # previous request committed but its result was lost.
+                    headers['Idempotency-Key'] = str(uuid.uuid4())
                 backoff(i)
 
     def pages(self, path, fields):

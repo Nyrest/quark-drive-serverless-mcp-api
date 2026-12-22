@@ -883,9 +883,7 @@ class ClientTests(unittest.TestCase):
 
     def test_publish_response(self):
         self.drop_publish = 1
-        self.cli(*self.old_target(), code=1)
-        self.assertEqual(self.publishes, 1)
-        self.cli('resume', self.r['id'])
+        self.cli(*self.old_target())
         self.assertEqual(self.publishes, 2)
         self.assertEqual(self.guard.read_bytes(), bytes(3))
         self.publish_code = 202
@@ -900,9 +898,7 @@ class ClientTests(unittest.TestCase):
     def test_lost_create(self):
         for args in (self.old_target(), ('upload', self.source)):
             self.drop_create = True
-            self.cli(*args, code=1)
-            self.assertEqual(self.creates, len(self.created) * 2 - 1)
-            self.cli('resume', list(self.keys)[-1])
+            self.cli(*args)
             self.assertIn(self.r['status'], ('success', 'completed'))
         self.assertEqual(len(self.created), 2)
         self.assertEqual(self.creates, 4)

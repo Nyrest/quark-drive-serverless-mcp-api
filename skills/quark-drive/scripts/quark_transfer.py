@@ -423,7 +423,8 @@ class Job:
                     group = tuple(self.s.get('pending', []))
                     i = attempts.get(group, 0)
                     if (i >= 3 or err.details.get('upstreamCode') in (32003, 32004) or
-                            err.code not in ('expired', 'put_failed') and err.details.get('upstreamCode') != 43006):
+                            err.code not in ('expired', 'put_failed', 'missing_etag', 'network',
+                                             'finish_pending') and err.details.get('upstreamCode') != 43006):
                         raise
                     attempts[group] = i + 1
                     backoff(i)
