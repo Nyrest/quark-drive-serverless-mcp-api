@@ -7,8 +7,17 @@ import { allowedUrl, restrictedFetch } from './hosts'
 
 export function upstream<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
   const parsed = schema.safeParse(value)
-  if (!parsed.success) throw new AppError('upstream')
+  if (!parsed.success) throw unexpected(parsed.error.issues.map((i) => i.path.join('.') || 'data'))
   return parsed.data
+}
+// Name the fields that did not fit, never their values.
+export function unexpected(fields: string[]) {
+  return new AppError('upstream', undefined, {
+    upstream: {
+      code: 200,
+      message: `Unexpected reply from Quark: ${fields.slice(0, 5).join(', ')}`,
+    },
+  })
 }
 // Preserve Quark's numeric reason and plain-language explanation, but never
 // echo a challenge, task identifier, signed link or authorization material.
@@ -71,7 +80,7 @@ async function storage(db: D1Database, value: string) {
   try {
     url = new URL(value)
   } catch {
-    throw new AppError('upstream')
+    throw unexpected(['url'])
   }
   await allowedUrl(url, db)
   return url
@@ -156,9 +165,9 @@ export async function lookup(ctx: OpContext, fid: string, accountKey: string, jo
     const data = upstream(
       z.object({
         fid: z.string(),
-        size: z.number().int().nonnegative(),
+        size: z.coerce.number().int().nonnegative(),
         file_name: z.string().min(1).max(1024),
-        updated_at: z.number().int().nonnegative().nullish(),
+        updated_at: z.coerce.number().int().nonnegative().nullish().catch(undefined),
         download_url: z.string(),
       }),
       requireData(
@@ -172,10 +181,12 @@ export async function lookup(ctx: OpContext, fid: string, accountKey: string, jo
         }),
       ),
     )
-    if (data.fid !== fid) throw new AppError(jobBound ? 'transfer_changed' : 'upstream')
+    if (data.fid !== fid) throw jobBound ? new AppError('transfer_changed') : unexpected(['fid'])
     const url = await storage(ctx.db, data.download_url)
-    const expiresAt = expiry(url)
-    if (expiresAt === null || expiresAt > ctx.now() + 300000 || (i === 1 && expiresAt > ctx.now()))
+    const stated = expiry(url)
+    // A link that was issued just now cannot have expired. An older time is when it was signed.
+    const expiresAt = stated !== null && stated > ctx.now() ? stated : null
+    if (expiresAt === null || expiresAt > ctx.now() + 300000 || i === 1)
       return {
         url: data.download_url,
         expiresAt,

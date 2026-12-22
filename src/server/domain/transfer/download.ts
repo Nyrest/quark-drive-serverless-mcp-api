@@ -189,7 +189,14 @@ export async function content(
       (response.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
     ) {
       await body?.cancel()
-      throw new AppError('upstream')
+      throw new AppError('upstream', undefined, {
+        upstream: {
+          code: status,
+          message: valid
+            ? 'Storage sent an unexpected length or encoding.'
+            : 'Storage did not return the requested bytes.',
+        },
+      })
     }
     if (job) {
       try {
