@@ -1,4 +1,4 @@
-﻿import { AppError, type ErrorCode, type ErrorOptions } from '../../shared/errors'
+import { AppError, type ErrorCode, type ErrorOptions } from '../../shared/errors'
 export type Rpc<T> =
   { value: T } | { failure: { code: ErrorCode; message: string; options: ErrorOptions } }
 export function unwrap<T>(r: Rpc<T>): T {
@@ -20,6 +20,7 @@ export interface RequestSpec {
   transportRetry?: boolean
   method: 'GET' | 'POST'
   path: string
+  agentId?: string
   query?: Fields
   body?: Record<string, unknown>
   queryMode?: 'file' | 'share' | 'download' | 'organize' | 'account'

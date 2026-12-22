@@ -267,11 +267,12 @@ def upload_paths(c, patterns):
 
 
 def transfer(c, args, emit):
+    agent = detect_agent()
     if args.cmd == 'download':
         for fid in dict.fromkeys(args.fids):
             r = None
             try:
-                r, job = create(c, 'download', {'fid': fid}, directory=args.output,
+                r, job = create(c, 'download', dict(fid=fid, **({'agentId': agent} if agent else {})), directory=args.output,
                                 overwrite=args.overwrite)
                 emit(download(job, args.workers) if job else outcome(r))
             except Error as e:
@@ -280,7 +281,6 @@ def transfer(c, args, emit):
                 emit(dict(outcome(r) if r else {}, fid=fid, error='download_io', **Error('download_io').details))
         return
     entries = upload_paths(c, args.paths)
-    agent = detect_agent()
     parents = {}
     c.batch = dict(done=0, total=sum(st.st_size for _, directory, st in entries.values() if not directory))
     for path, (folder, directory, st) in entries.items():

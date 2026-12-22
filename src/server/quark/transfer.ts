@@ -157,7 +157,7 @@ export async function putPart(ctx: OpContext, g: Grant) {
     })
   return etag
 }
-export async function lookup(ctx: OpContext, fid: string, accountKey: string) {
+export async function lookup(ctx: OpContext, fid: string, accountKey: string, agentId?: string) {
   for (let i = 0; i < 2; i++) {
     const data = upstream(
       z.object({
@@ -173,6 +173,7 @@ export async function lookup(ctx: OpContext, fid: string, accountKey: string) {
           path: '/open/v1/file/get_download_url',
           queryMode: 'download',
           transportRetry: true,
+          agentId,
           body: { fid },
         }),
       ),

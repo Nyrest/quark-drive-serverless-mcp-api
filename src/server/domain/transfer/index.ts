@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { Notice } from '../../../shared/errors'
 import { pairScript } from '../../auth/script-keys'
+import { uploadAgents } from '../../quark/auth'
 import { grant } from '../../quark/transfer'
 import { defineOperation, type OperationDef } from '../../registry/operation'
 import { content, createDownload, downloadGrant, downloadContent } from './download'
@@ -148,12 +149,16 @@ export const operations: OperationDef[] = [
     onLostRace: 'reread',
     skill: ['download.start', 'read.start'],
     input: z
-      .strictObject({ fid: fid.optional(), replaces: z.uuid().optional() })
+      .strictObject({
+        fid: fid.optional(),
+        replaces: z.uuid().optional(),
+        agentId: z.enum(uploadAgents).optional(),
+      })
       .refine(({ fid, replaces }) => !!fid !== !!replaces)
       .describe('Supply either a file ID or the original download job ID to replace.'),
     output: created,
-    async run(ctx, { fid, replaces }) {
-      return { data: await createDownload(ctx, fid, replaces) }
+    async run(ctx, { fid, replaces, agentId }) {
+      return { data: await createDownload(ctx, fid, replaces, agentId) }
     },
   }),
   defineOperation({

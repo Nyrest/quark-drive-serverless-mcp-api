@@ -243,7 +243,10 @@ async function complete(ctx: OpContext, job: Job, id: unknown, instant: boolean,
   await ctx.db.prepare('DELETE FROM transfer_parts WHERE job=?').bind(r.id).run()
   try {
     const info = await filesApi(ctx.quark, s.accountKey).info(r.fid)
-    if (Array.isArray(info.full_path)) {
+    if (r.parentFid === '0') {
+      r.fullPath = '夸克网盘'
+      await save()
+    } else if (Array.isArray(info.full_path)) {
       const names = info.full_path.map((p) => p.file_name ?? Object.values(p)[0])
       if (names.every((n) => typeof n === 'string' && !/https?:|qdm_|bearer |[\r\n]/i.test(n))) {
         r.fullPath = ['夸克网盘', ...names].join('/')
@@ -456,6 +459,8 @@ export async function finish(ctx: OpContext, input: z.output<typeof taskInput>) 
       .all<{ part_number: number; etag: string }>()
     if (results.length !== count(r) || results.some((p, i) => p.part_number !== i + 1))
       throw new AppError('conflict')
+    // Quark lists stored parts without the quotes that storage puts around an ETag, and refuses such a list.
+    for (const part of results) if (/^[a-f0-9]{32}$/i.test(part.etag)) part.etag = `"${part.etag}"`
     s.finishing = true
     await save()
     const commit = () =>

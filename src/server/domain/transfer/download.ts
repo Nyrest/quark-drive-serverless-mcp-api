@@ -4,7 +4,12 @@ import { owner } from '../../registry/principal'
 import { lookup } from '../../quark/transfer'
 import { insert, replacement, secretFor } from './records'
 
-export async function createDownload(ctx: OpContext, fid?: string, replaces?: string) {
+export async function createDownload(
+  ctx: OpContext,
+  fid?: string,
+  replaces?: string,
+  agentId?: string,
+) {
   if (!!fid === !!replaces) throw new AppError('invalid_input')
   let accountKey: string
   if (replaces) {
@@ -14,10 +19,11 @@ export async function createDownload(ctx: OpContext, fid?: string, replaces?: st
     const existing = await replacement(ctx, replaces)
     if (existing) return existing
     accountKey = s.accountKey
+    agentId = s.agentId
     fid = r.fid
   } else accountKey = await ctx.quark.accountKey()
   if (!fid) throw new AppError('invalid_input')
-  const { size, name, sourceUpdatedAt } = await lookup(ctx, fid, accountKey)
+  const { size, name, sourceUpdatedAt } = await lookup(ctx, fid, accountKey, agentId)
   return insert(
     ctx,
     {
@@ -33,7 +39,7 @@ export async function createDownload(ctx: OpContext, fid?: string, replaces?: st
       updatedAt: ctx.now(),
       transferred: 0,
     },
-    { accountKey, sourceUpdatedAt },
+    { accountKey, sourceUpdatedAt, agentId },
   )
 }
 export async function downloadGrant(ctx: OpContext, id: string) {
@@ -59,7 +65,7 @@ async function downloadJob(ctx: OpContext, id: string) {
 }
 type DownloadJob = Awaited<ReturnType<typeof downloadJob>>
 async function currentFile(ctx: OpContext, fid: string, accountKey: string, job?: DownloadJob) {
-  const file = await lookup(ctx, fid, accountKey)
+  const file = await lookup(ctx, fid, accountKey, job?.s.agentId)
   if (job) {
     const updated = job.pinned?.updated ?? job.s.sourceUpdatedAt
     if (

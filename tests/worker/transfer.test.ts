@@ -290,6 +290,25 @@ test('missing ack, authoritative ETags across pages, grant renewal and 43009', a
     'upload_finish',
   ])
 })
+test('finish quotes the bare ETags Quark lists on resume', async () => {
+  const { ctx, begin, replies, calls } = fake(2 * P)
+  const task = await begin()
+  replies.push(response({}))
+  await hash(ctx, { ...task, ...digests })
+  const tags = ['45D508A5C2CBB4A74367D95A8336849B', '4C1E82D98E7FCFE7602EF803194DE248']
+  replies.push(
+    response({
+      finish_status: 0,
+      uploaded_parts: tags.map((etag, i) => ({ part_number: i + 1, etag: i ? `"${etag}"` : etag })),
+    }),
+    response(done),
+  )
+  await resume(ctx, task.id)
+  await finish(ctx, task)
+  expect(calls.find((c) => c.path.endsWith('upload_finish'))?.body).toMatchObject({
+    part_info_list: tags.map((etag, i) => ({ part_number: i + 1, etag: `"${etag}"` })),
+  })
+})
 test('43006 discards attempt and stale grants, account switch stops reconciliation', async () => {
   const { ctx, begin, replies, calls } = fake(P)
   const task = await begin()

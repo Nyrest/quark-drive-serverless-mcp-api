@@ -651,7 +651,8 @@ class ClientTests(unittest.TestCase):
         new = self.crash_job('before-replacement-map', 'download', 'test', '--output', self.output, '--workers', 1)
         old = self.created[0][1]
         self.assertEqual(self.cli('resume', old)['result']['jobId'], new)
-        self.assertEqual(self.requests, [{'fid': 'test'}, {'replaces': old}, {'replaces': old}])
+        agent = detect_agent()
+        self.assertEqual(self.requests, [dict(fid='test', **({'agentId': agent} if agent else {})), {'replaces': old}, {'replaces': old}])
         self.assertEqual(len(self.created), 2)
 
     def test_review_h6_twice(self):

@@ -136,10 +136,8 @@ export async function request(
     const signed = prepared ?? (await signedHeaders(spec.method, spec.path, key))
     for (;;) {
       const headers = new Headers(signed)
-      const agent =
-        spec.path === '/open/v1/file/upload_pre' && spec.method === 'POST'
-          ? uploadAgents.find((id) => id === spec.body?.agent_id)
-          : undefined
+      const host = spec.path === '/open/v1/file/upload_pre' ? spec.body?.agent_id : spec.agentId
+      const agent = uploadAgents.find((id) => id === host)
       headers.set('X-Agent-ID', agent ?? identity.agent_id)
       if (c?.accessToken) headers.set('Authorization', `Bearer ${c.accessToken}`)
       if (c?.clientToken) {

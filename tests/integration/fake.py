@@ -168,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.ok(dict(upload_urls=urls[::-1]))
             if p=='/open/v1/file/list_uploaded_parts':
                 t.resumed=True
-                return self.ok(dict(finish_status=2 if t.complete else 0,fid=t.name,uploaded_parts=t.etags()))
+                return self.ok(dict(finish_status=2 if t.complete else 0,fid=t.name,uploaded_parts=[dict(p,etag=p['etag'].strip('"')) for p in t.etags()]))
             if p=='/open/v1/file/upload_finish':
                 assert not t.complete and (t.form or t.hashes)
                 assert b==dict(task_id=t.name,part_info_list=t.etags()) and set(t.parts)==t.done
@@ -214,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
             t.done.add(n)
             self.cut('restart',name)
             if not self.cut('ack',name):
-                self.reply(200,ETag=f'"part-{n}"')
+                self.reply(200,ETag=f'"{n:032X}"')
             return
         name=p[1:]
         f=s.files[name]
@@ -362,4 +362,4 @@ class Upload:
                     signature_info=dict(signature=self.signatures[n]))
 
     def etags(self):
-        return [dict(part_number=n,etag=f'"part-{n}"') for n in sorted(self.done)]
+        return [dict(part_number=n,etag=f'"{n:032X}"') for n in sorted(self.done)]
