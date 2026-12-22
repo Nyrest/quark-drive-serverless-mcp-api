@@ -59,7 +59,7 @@ async function downloadJob(ctx: OpContext, id: string) {
 }
 type DownloadJob = Awaited<ReturnType<typeof downloadJob>>
 async function currentFile(ctx: OpContext, fid: string, accountKey: string, job?: DownloadJob) {
-  const file = await lookup(ctx, fid, accountKey, !!job)
+  const file = await lookup(ctx, fid, accountKey)
   if (job) {
     const updated = job.pinned?.updated ?? job.s.sourceUpdatedAt
     if (

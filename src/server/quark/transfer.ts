@@ -160,11 +160,10 @@ export async function putPart(ctx: OpContext, g: Grant) {
     })
   return etag
 }
-export async function lookup(ctx: OpContext, fid: string, accountKey: string, jobBound = false) {
+export async function lookup(ctx: OpContext, fid: string, accountKey: string) {
   for (let i = 0; i < 2; i++) {
     const data = upstream(
       z.object({
-        fid: z.string(),
         size: z.coerce.number().int().nonnegative(),
         file_name: z.string().min(1).max(1024),
         updated_at: z.coerce.number().int().nonnegative().nullish().catch(undefined),
@@ -181,7 +180,7 @@ export async function lookup(ctx: OpContext, fid: string, accountKey: string, jo
         }),
       ),
     )
-    if (data.fid !== fid) throw jobBound ? new AppError('transfer_changed') : unexpected(['fid'])
+    // Quark answers with another ID for the same file, so the caller compares name, size and version.
     const url = await storage(ctx.db, data.download_url)
     const stated = expiry(url)
     // A link that was issued just now cannot have expired. An older time is when it was signed.

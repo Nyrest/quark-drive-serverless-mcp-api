@@ -638,7 +638,8 @@ test('simultaneous publish and cancel admit exactly one winner and classify the 
 })
 
 const fileInfo = {
-  fid: 'sample',
+  // Quark answers with an ID that differs from the one requested.
+  fid: 'returned-by-quark',
   file_name: 'sample',
   size: 6,
   download_url: 'https://cdn.quark.cn/file',
@@ -807,7 +808,7 @@ test('parallel first ranges cannot pin two identities', async () => {
   )
   for (const result of results) if (result.status === 'fulfilled') await result.value.body?.cancel()
 })
-test.each([{ size: 9 }, { updated_at: 2 }, { fid: 'different' }])(
+test.each([{ size: 9 }, { updated_at: 2 }, { file_name: 'different' }])(
   'job rejects changed lookup identity %o',
   async (change) => {
     const { stream, read, replies, info } = await proxyJob(1)
